@@ -6,9 +6,14 @@ See [docs/design.md](docs/design.md) for the design.
 
 ## Development
 
+Dev tools are managed with [mise](https://mise.jdx.dev/). `mise.toml` pins Node, and `mise.lock` pins its download URLs and checksums. Installs are refused for anything not in the lockfile.
+
 ```sh
-npm ci
+mise install    # Node, as pinned in mise.lock
+npm ci          # dev dependencies, as pinned in package-lock.json
 npm run check   # typecheck, tests, build
 ```
+
+To upgrade Node, change the version in `mise.toml` and run `mise lock`.
 
 `npm run build` writes the unpacked extension to `dist/`. Load it from `chrome://extensions` with Developer mode on, using "Load unpacked". Chrome 150 or later is required.

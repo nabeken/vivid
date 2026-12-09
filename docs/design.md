@@ -322,6 +322,8 @@ vivid/
 - Language: TypeScript (except `core.js`, which is plain JavaScript). Build with a minimal esbuild setup.
 - **Zero runtime dependencies** is the goal. No UI framework (Preact at most, if needed).
 - Keep devDependencies minimal and commit the lockfile. Currently: `esbuild`, `typescript`, `@types/chrome`, `@types/node`. No test framework.
+- npm install scripts are denied (`allowScripts` in `package.json`). esbuild's postinstall is not needed: its binary comes from the platform package in `optionalDependencies`.
+- The Node toolchain is pinned with mise: `mise.toml` sets the version, and `mise.lock` records download URLs and checksums. `locked = true` refuses installs that are not in the lockfile.
 
 ## 16. Implementation phases and completion criteria
 

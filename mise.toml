@@ -1,0 +1,6 @@
+[tools]
+node = "26.14.0"
+
+[settings]
+# Install only what mise.lock pins (version, download URL, and checksum).
+locked = true
