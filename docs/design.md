@@ -1,0 +1,363 @@
+# Design: Proxy Switcher Chrome Extension
+
+This document describes the design of a minimal proxy-switching Chrome extension. It is informed by an analysis of [ZeroOmega](https://github.com/zero-peak/ZeroOmega) (a Manifest V3 fork of SwitchyOmega) and is intended to guide implementation.
+
+---
+
+## 1. Scope
+
+- A self-contained proxy switcher that runs entirely in the browser. No background daemon or installer is required.
+- Two capabilities:
+  1. **Fixed modes**: direct / system / a single proxy
+  2. **Automatic routing**: choose a proxy or DIRECT per request based on conditions such as the host (implemented via a generated PAC script)
+- Upstream proxies are expected to live on an L3 overlay network such as Tailscale, where reachability itself acts as authorization. **Proxy authentication is out of scope.**
+- The primary motivation is reducing supply-chain risk. **Being short enough to audit in full is a design goal in itself**, and removing features takes priority over adding them.
+
+## 2. Design principles
+
+When in doubt, come back to these.
+
+1. **Generate PAC scripts from data.** Rules are embedded as JSON and evaluated by a fixed matcher function. Do not build a compiler that expands rules into code structure (as ZeroOmega does by assembling UglifyJS ASTs).
+2. **Share one matcher source.** The matcher that runs inside the PAC script and the matcher the popup uses to show "which rule matched the current tab" are generated from **the same source file**. Do not reintroduce ZeroOmega's duplicated match/compile implementations.
+3. **Do not use PAC when it is not needed.** Direct, system, and single-proxy modes map onto the native `chrome.proxy.settings` modes (`direct` / `system` / `fixed_servers`).
+4. **Minimal permissions.** Only `proxy`, `storage`, and `activeTab`. No `webRequest`, `webRequestAuthProvider`, `<all_urls>`, or `tabs`.
+5. **The service worker does not stay alive.** It is a pure event handler. Keepalive tricks are prohibited. Proxy settings are persisted by Chrome and stay in effect while the service worker is suspended. State is read from `chrome.storage` every time.
+6. **No outbound network access.** No sync, telemetry, or remote rule-list fetching.
+7. **Fail closed by default.** Traffic that is meant to go through a proxy must never silently leak out via DIRECT.
+8. **Make failures visible.** Being able to tell what is in effect and why a connection fails is treated as a feature.
+
+## 3. PAC constraints in Chrome
+
+These constraints shape the rest of the design.
+
+| Constraint | Design consequence |
+|---|---|
+| PAC scripts run in an isolated environment inside Chrome's network service, separate from the extension's JS. There is no fetch, DOM, console, or extension API. | The matcher is a pure function with no external references. |
+| The top level of the PAC script is evaluated once at load time; `FindProxyForURL(url, host)` is then called synchronously for every request. | Preprocess rules (e.g. compile patterns to regexes) once at the top level. |
+| **For https URLs, the path and query are stripped before being passed to the PAC script** (only `https://example.com/` is visible). | Path-based conditions do not work for https. v1 condition types are host-centric. |
+| `dnsResolve`, `isInNet`, etc. trigger DNS lookups, adding latency and leaking DNS queries unintentionally. | Do not use PAC built-in functions. IP conditions are evaluated only when the host is an IP literal. |
+| Chrome does not report back which rule matched. | Run the same matcher inside the extension for display purposes (principle 2). |
+| With `mandatory: false`, Chrome silently falls back to DIRECT if the PAC script is invalid. | Always set `mandatory: true` (fail closed). |
+| A PAC return value can list fallbacks, e.g. `"SOCKS5 h:p; PROXY h:p; DIRECT"`. Chrome tries the next entry when one is unreachable. | Used for static failover and for choosing fail-open vs fail-closed (section 8). |
+
+## 4. Profile model
+
+```ts
+type ProxyServer = {
+  scheme: "socks5" | "http" | "https";
+  host: string;            // IPv4 / [IPv6] / hostname. For Tailscale, prefer literal 100.x.y.z addresses
+  port: number;
+};
+
+type Profile =
+  | { kind: "direct" }                                   // built-in
+  | { kind: "system" }                                   // built-in
+  | { kind: "proxy";  id: string; name: string;
+      servers: ProxyServer[];                            // tried in order (failover)
+      failOpen: boolean;                                 // default false; if true, DIRECT is appended
+      bypass: string[] }                                 // bypassList when applied as fixed_servers
+  | { kind: "switch"; id: string; name: string;
+      rules: Rule[];                                     // evaluated top to bottom; first match wins
+      defaultTarget: TargetRef };
+
+type Rule = { condition: Condition; target: TargetRef; enabled: boolean };
+type TargetRef = "direct" | { proxyId: string };         // a switch cannot reference another switch
+```
+
+- **Switch profiles can only reference direct or proxy profiles (no nesting).** This removes the need for ZeroOmega's reference-graph resolution, cycle detection, and VirtualProfile.
+- Exactly one profile is active at a time: direct, system, any proxy profile, or any switch profile.
+
+## 5. Mapping the active profile to `chrome.proxy`
+
+| Active profile | `chrome.proxy` value |
+|---|---|
+| direct | `{ mode: "direct" }` |
+| system | `{ mode: "system" }` |
+| proxy (one server, `failOpen: false`) | `{ mode: "fixed_servers", rules: { singleProxy, bypassList } }` |
+| proxy (multiple servers or `failOpen: true`) | `{ mode: "pac_script", pacScript: { data, mandatory: true } }` (a PAC script with no rules) |
+| switch | `{ mode: "pac_script", pacScript: { data, mandatory: true } }` |
+
+- `fixed_servers` cannot express a fallback list, so proxy profiles that need failover or fail-open fall back to PAC. Since there is only one PAC generator, this branch is cheap.
+- Implement this mapping as a pure function `applyProfile(state) → chrome.proxy value` and unit-test it.
+
+## 6. PAC generation
+
+### 6.1 Sharing the matcher
+
+```
+src/pac/core.js        ← matcher implementation; embedded verbatim into the PAC script
+   ├─(read as raw text at build time)──→ concatenated into the PAC script by the generator
+   └─(export appended at build time)───→ emitted as core.gen.mjs and imported by the extension (popup)
+```
+
+Constraints on `src/pac/core.js` (state these in a comment at the top of the file):
+
+- No `import` / `export` (they are syntax errors in a PAC script). The build script appends the export for the extension.
+- No global references. No browser APIs and no PAC built-ins (`shExpMatch`, `isInNet`, `dnsResolve`, etc.).
+- Only language features supported by Chrome's PAC environment (V8). Stay conservative, roughly ES2015.
+- Plain JavaScript, not TypeScript, so that what gets reviewed is exactly what ends up in the PAC script. Types live in a separate `core.d.ts`.
+- The MV3 content security policy forbids `eval` and `new Function`, so the extension cannot evaluate the PAC string and reuse it. That is why the build produces two forms.
+
+### 6.2 Matcher interface
+
+```js
+// src/pac/core.js (pseudocode)
+
+// Called once at the top level. Preprocessing such as wildcard → regex conversion.
+function compileRules(rules) { /* → compiled */ }
+
+// Called for every request. Returns the index of the first matching rule, or -1.
+function matchRule(compiled, url, host) { /* → number */ }
+```
+
+The matcher **returns only a rule index and knows nothing about PAC return strings**. The generator precomputes the return strings and stores them in an array. As a result:
+
+- the PAC script simply returns `RESULTS[i]`, and
+- the popup can use the same index to display the matched rule and its target profile.
+
+### 6.3 Shape of the generated PAC script
+
+```js
+// Example output of the generator (src/pac/generate.ts)
+/* --- contents of core.js, verbatim --- */
+function compileRules(rules) { ... }
+function matchRule(compiled, url, host) { ... }
+
+/* --- data embedded by the generator --- */
+var RULES   = [{"c":{"t":"host","p":"*.example.com"}}, ...];        // conditions only
+var RESULTS = ["SOCKS5 100.64.0.10:1080", "DIRECT", ...];             // same indices as RULES
+var DEFAULT = "SOCKS5 100.64.0.10:1080; SOCKS5 100.64.0.11:1080";
+
+var COMPILED = compileRules(RULES);
+function FindProxyForURL(url, host) {
+  var i = matchRule(COMPILED, url, host);
+  return i < 0 ? DEFAULT : RESULTS[i];
+}
+```
+
+- Disabled rules (`enabled: false`) are dropped at generation time. The popup evaluates against the same filtered array so the indices stay aligned.
+
+### 6.4 Preventing code injection (required)
+
+A PAC script is executable code that decides where all traffic goes. User input must never be interpreted as code.
+
+1. **Always embed data as JSON.** Take the output of `JSON.stringify`, additionally escape non-ASCII characters and U+2028/U+2029 as `\uXXXX`, and only then concatenate. Keep this in a single `safeJson()` function. Never wrap strings in quotes by hand.
+2. **Build return strings only from validated values.** `host` must strictly match an IPv4 address, a bracketed IPv6 address, or a hostname (`[A-Za-z0-9.-]`); `port` must be an integer from 1 to 65535; `scheme` must be one of the enumerated values. Reject invalid values when saving. Without this, a `host` such as `x:1; DIRECT` could silently turn a profile into fail-open.
+3. User-supplied regular expressions (if supported) are stored as strings in the JSON and compiled inside the PAC script with `new RegExp(src)`. They are never expanded as code. The extension also runs `new RegExp` at save time to detect syntax errors and rejects invalid patterns.
+
+## 7. Condition types (v1)
+
+| Type | Example | Meaning |
+|---|---|---|
+| `host` | `*.example.com` | Wildcard match on the host. `*.example.com` also matches `example.com` itself (same convention as ZeroOmega). |
+| `host` | `internal.example.com` | Exact match. |
+| `cidr` | `10.0.0.0/8`, `100.64.0.0/10` | Evaluated **only when the host is an IP literal**. No DNS resolution. |
+| `local` | (no parameters) | Dotless hostnames, `localhost`, loopback, and private-range IP literals. |
+
+- Hosts are lowercased and stripped of a trailing dot before comparison.
+- `url` conditions (matching on scheme or path) are left out of v1 because paths are invisible for https. If needed later, start with scheme matching.
+- ZeroOmega's Weekday, Time, HostLevels, Keyword, and Bypass conditions, and its AutoProxy (gfwlist) and Switchy rule-list formats, are not ported.
+- Up to a few hundred rules are expected, so a linear scan is fine. If thousands of rules become a requirement, switch exact and suffix `host` matches to map lookups. This can be done entirely inside `compileRules` without changing the interface.
+
+## 8. Failover and fail-closed
+
+- A proxy profile's return value is its `servers` joined with `"; "`. Chrome tries them in order.
+- `DIRECT` is appended only when `failOpen: true`. **The default is false.** The UI presents it as an opt-in with a warning.
+- `pacScript.mandatory` is always `true`, so a broken PAC script does not fall back to DIRECT.
+- There is no dynamic selection (health checks, latency measurement). A PAC script is a static snapshot, and running a monitoring loop in the extension would require a long-lived service worker. Failover lists are used instead.
+
+## 9. Verifying equivalence (testing strategy)
+
+The assumption that the matcher is shared must be enforced mechanically by tests.
+
+1. **Unit tests**: run test vectors `{ rules, url, host, expectedIndex }` against `core.js`.
+2. **Differential tests**: for the same vectors, check that
+   - (a) the extension path, calling `matchRule` from `core.gen.mjs` directly, and
+   - (b) the PAC path, evaluating the generated PAC string in Node's `vm` and calling `FindProxyForURL`,
+
+   produce the same result. Because `core.js` does not depend on PAC built-ins, no stubs are needed in the `vm` context.
+3. **Injection tests**: generate PAC scripts from malicious input (e.g. `"; DIRECT` in `host`, or `"]; function FindProxyForURL(){return "DIRECT"}//` in a rule pattern) and verify that behavior is unchanged or that the input is rejected at save time.
+4. **Snapshot tests**: pin the PAC output for representative configurations so that changes show up in review as diffs.
+
+## 10. manifest.json
+
+```json
+{
+  "manifest_version": 3,
+  "name": "<TBD>",
+  "version": "0.1.0",
+  "minimum_chrome_version": "<TBD>",
+  "permissions": ["proxy", "storage", "activeTab"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_popup": "popup/index.html" },
+  "options_ui": { "page": "options/index.html", "open_in_tab": true }
+}
+```
+
+- `activeTab` is used only to read the URL of the active tab when the popup is opened. It does not trigger a permission warning. The `tabs` permission is not requested.
+- No host permissions are requested.
+
+## 11. Service worker behavior
+
+```ts
+// Pseudocode. All listeners are registered synchronously at the top level.
+chrome.runtime.onMessage.addListener((msg, _s, sendResponse) => {
+  if (msg.cmd === "activate")  { activate(msg.profileId).then(sendResponse); return true; }
+  if (msg.cmd === "getStatus") { getStatus().then(sendResponse);            return true; }
+});
+
+chrome.storage.onChanged.addListener((changes) => {
+  // If the active profile (or a proxy profile referenced by the active switch) changed,
+  // regenerate the PAC script and reapply.
+});
+
+chrome.proxy.onProxyError.addListener((d) => {
+  // Record proxy connection failures and PAC errors (last N) in storage.session; turn the badge red.
+});
+
+chrome.runtime.onStartup.addListener(reconcile);
+chrome.runtime.onInstalled.addListener(reconcile);
+// reconcile: recompute the settings value from the saved active profile and,
+//            if it differs from chrome.proxy.settings.get(), reapply it.
+```
+
+- PAC generation is a pure function from saved settings to a PAC string, so it produces the same result no matter how many times the service worker is restarted. Nothing depends on in-memory caches.
+- `scope` is `"regular"`. Incognito handling is an open question.
+
+## 12. UI
+
+### Popup
+
+- Switch the active profile (direct / system / each proxy / each switch).
+- When a switch profile is active, **show which rule the current tab matched and where its traffic goes** (using the index from 6.2).
+- "Add this site to a rule": build a `host` condition from the current tab's host, choose a target, and add it to the switch profile (Phase 2).
+- Show `levelOfControl` problems and recent proxy errors.
+
+### Options page
+
+- Edit proxy profiles (server order, `failOpen`, bypass list), with the validation from 6.4 at save time.
+- Edit switch profiles (add, reorder, enable/disable rules; set the default target).
+- View the generated PAC script (read-only). **Letting users inspect exactly what will run** is treated as part of earning their trust.
+- Export / import settings as a JSON file. Imports go through the same validation as saves.
+
+## 13. Making state visible
+
+Check `levelOfControl` from `chrome.proxy.settings.get({})` and display it:
+
+| Value | Meaning | Display |
+|---|---|---|
+| `controlled_by_this_extension` | Normal | Name of the active profile |
+| `controllable_by_this_extension` | Not applied | "Not applied" |
+| `controlled_by_other_extensions` | Another extension has taken control | Warning: suggest disabling other proxy extensions |
+| `not_controllable` | Locked by policy | Warning: proxy settings are fixed by administrator policy |
+
+Badge:
+
+- Users can choose a color per profile (defaults: direct = gray, system = blue, proxy/switch = green shades).
+- Red on `onProxyError`, or when `levelOfControl` indicates a problem.
+
+## 14. Storage schema
+
+```ts
+// chrome.storage.local
+{
+  schemaVersion: 1,
+  activeProfileId: "direct" | "system" | string,
+  profiles: Profile[]        // types from section 4; direct/system are built-in and not stored
+}
+// chrome.storage.session
+{ recentErrors: Array<{ at: number; error: string; details?: string }> }  // last N entries
+```
+
+- `schemaVersion` exists from day one so that future migrations stay a single simple function.
+- Everything goes through the validator before being saved, whether it comes from the UI or from an import. There is exactly one validator, in `src/model/validate.ts`.
+
+## 15. Project layout (proposed)
+
+```
+extension/
+├── manifest.json
+├── build.mjs                  # esbuild; emits core.gen.mjs from core.js and embeds core.js as raw text
+├── src/
+│   ├── pac/
+│   │   ├── core.js            # matcher (embedded into PAC scripts; follows the constraints in 6.1)
+│   │   ├── core.d.ts
+│   │   └── generate.ts        # settings → PAC string (safeJson, building return strings)
+│   ├── model/
+│   │   ├── types.ts
+│   │   └── validate.ts        # validation of host/port/scheme/regex
+│   ├── apply.ts               # active profile → chrome.proxy value (mapping in section 5)
+│   ├── background.ts
+│   ├── popup/
+│   └── options/
+└── test/
+    ├── core.test.ts
+    ├── equivalence.test.ts    # differential tests from section 9
+    ├── injection.test.ts
+    └── snapshots/
+```
+
+- Language: TypeScript (except `core.js`, which is plain JavaScript). Build with a minimal esbuild setup.
+- **Zero runtime dependencies** is the goal. No UI framework (Preact at most, if needed).
+- Keep devDependencies minimal and commit the lockfile.
+
+## 16. Implementation phases and completion criteria
+
+### Phase 1: Fixed modes
+
+- [ ] Switch between direct / system / proxy (single server, `fixed_servers`)
+- [ ] Proxy profile editing with validation
+- [ ] `levelOfControl` display, badge, visibility of `onProxyError`
+- [ ] Reconcile after browser restart
+- [ ] Unit tests for `apply.ts` and `validate.ts`
+
+### Phase 2: PAC generation and automatic routing
+
+- [ ] `core.js` (`host` / `cidr` / `local` conditions) with unit tests
+- [ ] `generate.ts` with injection tests
+- [ ] Differential tests (extension path vs. PAC evaluated in `vm`)
+- [ ] Switch profile editing UI
+- [ ] Multiple servers and `failOpen` for proxy profiles (via PAC)
+- [ ] Popup: "which rule matched the current tab" and "Add this site to a rule"
+
+### Phase 3: Polish
+
+- [ ] Generated PAC viewer
+- [ ] Settings export / import
+- [ ] Snapshot tests of generated output
+
+## 17. Intentionally not implemented
+
+These exist in ZeroOmega but are deliberately left out. Do not port them, even when using ZeroOmega as a reference.
+
+| Feature | Reason |
+|---|---|
+| PAC compiler built by assembling UglifyJS ASTs | Replaced by data-driven PAC with a shared matcher. The generated code does not grow with the number of rules, which keeps it reviewable. |
+| Duplicated match/compile implementations | One matcher source, emitted in two forms (6.1). |
+| Nested switches, VirtualProfile, reference-graph resolution | Switches reference only direct or proxy profiles. |
+| 12 condition types, rule-list subscriptions (gfwlist, etc.) | v1 has only `host` / `cidr` / `local`. Subscriptions require network access. |
+| Proxy authentication (`onAuthRequired`, auth preflight via a fake domain) | Upstreams live on an L3 overlay; reachability is authorization. |
+| Service worker keepalive / localStorage polyfill | Do not carry over a design that assumes a persistent background page. |
+| Gist / WebDAV sync | No outbound network access. Local export/import instead. |
+| External extension API (`onConnectExternal`, hard-coded extension IDs) | Unnecessary attack surface. |
+| Settings migration from other extensions | No backward-compatibility debt. |
+| Per-tab traffic monitor, context menus | Would require `tabs` / `webRequest` / `contextMenus` permissions. |
+
+## 18. Open questions
+
+- Extension name and `minimum_chrome_version`
+- Incognito handling (whether to use `incognito_persistent`)
+- Whether to include regex conditions in v1 (if so, follow 6.4 item 3)
+- Whether to support `scheme: "https"` (TLS connection to the proxy)
+- Distribution (public on the Chrome Web Store, or unpacked / pinned CRX). Note that an auto-update channel is itself a trust risk for users.
+
+## 19. Alternatives considered
+
+- **A local routing daemon with the extension as its frontend.** Moving routing into a local process (e.g. written in Go) would allow per-request dynamic selection and health checks, free of PAC's constraints. It was rejected because it requires a resident process and an installer for every user, and because a localhost configuration API becomes a new trust boundary (CSRF / DNS rebinding from web pages, other local processes) that needs its own pairing and authentication design.
+
+## 20. Notes from the ZeroOmega analysis
+
+- Repository: https://github.com/zero-peak/ZeroOmega (Manifest V3 fork of SwitchyOmega; CoffeeScript, AngularJS 1.x, grunt).
+- On Chromium, ZeroOmega's main path is to combine all profiles into a single PAC script and pass it to `chrome.proxy.settings`. This design does the same. The differences are how the script is generated (embedded data instead of an assembled AST) and the shared matcher.
+- Why ZeroOmega assembles PAC scripts as ASTs: (1) Chrome offers no per-request hook, so routing logic has to live inside the PAC script; (2) execution speed with the thousands of rules common at the time; (3) protection against injection from remotely fetched rule lists; (4) PAC export for reuse in other environments. This design covers (2) by assuming hundreds of rules with map lookups as an escape hatch, and (3) by `safeJson` plus value validation. (4) is not a requirement.
+- ZeroOmega's Manifest V3 workarounds (service worker keepalive, a localStorage polyfill, auth preflight via a fake domain) follow from running a design built for a persistent background page inside an ephemeral service worker. This design writes the service worker as a stateless event handler from the start and does not handle authentication, so none of them are needed.
