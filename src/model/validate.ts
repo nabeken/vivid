@@ -4,17 +4,22 @@
 // UI or from an import. Validators take `unknown` and return either a
 // normalized value or a list of errors. They never throw.
 //
-// Values accepted here end up in proxy settings, and in Phase 2 in PAC return
-// strings, so the rules are deliberately strict: a host such as "x:1; DIRECT"
-// must never get through.
+// Values accepted here end up in proxy settings and in PAC scripts, so the
+// rules are deliberately strict: a host such as "x:1; DIRECT" must never get
+// through.
 
+import { compileRules } from "../pac/core.gen.mjs";
 import {
   SCHEMA_VERSION,
+  type Condition,
   type ProxyProfile,
   type ProxyServer,
+  type Rule,
   type Scheme,
   type State,
   type StoredProfile,
+  type SwitchProfile,
+  type TargetRef,
 } from "./types.ts";
 
 export type ValidationError = { path: string; message: string };
@@ -27,6 +32,8 @@ export const LIMITS = {
   bypassEntries: 256,
   bypassEntryLength: 253,
   profiles: 256,
+  rules: 1000,
+  patternLength: 253,
 } as const;
 
 const SCHEMES: readonly Scheme[] = ["socks5", "http", "https"];
@@ -183,7 +190,118 @@ function parseProxyProfile(input: Record<string, unknown>, path: string, errs: E
   if (id === undefined || name === undefined || bypass === undefined || servers === undefined || typeof failOpen !== "boolean") {
     return undefined;
   }
+  // A bypass list is Chrome's fixed_servers feature. Failover and fail-open
+  // run as a PAC script, where it would not apply.
+  if (bypass.length > 0 && (servers.length > 1 || failOpen)) {
+    return fail(
+      errs,
+      join(path, "bypass"),
+      "applies only to a single server without fail-open; use a switch profile to send some hosts DIRECT",
+    );
+  }
   return { kind: "proxy", id, name, servers, failOpen, bypass };
+}
+
+// ---------------------------------------------------------------- switch profiles
+
+const HOST_PATTERN = /^[a-z0-9._*-]+$/;
+
+function parseCondition(input: unknown, path: string, errs: Errors): Condition | undefined {
+  if (!isObject(input)) return fail(errs, path, "must be an object");
+  let cond: Condition | undefined;
+  switch (input.t) {
+    case "local":
+      checkKeys(input, ["t"], path, errs);
+      cond = { t: "local" };
+      break;
+    case "host": {
+      checkKeys(input, ["t", "p"], path, errs);
+      const p = input.p;
+      if (typeof p !== "string") return fail(errs, join(path, "p"), "must be a string");
+      let pattern = p.trim().toLowerCase();
+      if (pattern.endsWith(".")) pattern = pattern.slice(0, -1);
+      if (pattern === "") return fail(errs, join(path, "p"), "must not be empty");
+      if (pattern.length > LIMITS.patternLength || !HOST_PATTERN.test(pattern)) {
+        return fail(errs, join(path, "p"), "must be a host pattern of letters, digits, '.', '-', '_' and '*'");
+      }
+      cond = { t: "host", p: pattern };
+      break;
+    }
+    case "cidr": {
+      checkKeys(input, ["t", "p"], path, errs);
+      const p = input.p;
+      if (typeof p !== "string") return fail(errs, join(path, "p"), "must be a string");
+      cond = { t: "cidr", p: p.trim().toLowerCase() };
+      break;
+    }
+    default:
+      return fail(errs, join(path, "t"), 'must be "host", "cidr" or "local"');
+  }
+  // The matcher has the last word: whatever passes here compiles in the PAC script.
+  try {
+    compileRules([cond]);
+  } catch {
+    return fail(errs, join(path, "p"), cond.t === "cidr" ? 'must be an IP range such as "10.0.0.0/8" or "fd00::/8"' : "is invalid");
+  }
+  return cond;
+}
+
+/** Syntax only. Whether a proxyId exists is checked against the whole state. */
+function parseTarget(input: unknown, path: string, errs: Errors): TargetRef | undefined {
+  if (input === "direct") return "direct";
+  if (isObject(input)) {
+    checkKeys(input, ["proxyId"], path, errs);
+    if (typeof input.proxyId === "string" && ID.test(input.proxyId) && !BUILTIN_IDS.includes(input.proxyId)) {
+      return { proxyId: input.proxyId };
+    }
+  }
+  return fail(errs, path, 'must be "direct" or { proxyId } of a proxy profile');
+}
+
+function parseRule(input: unknown, path: string, errs: Errors): Rule | undefined {
+  if (!isObject(input)) return fail(errs, path, "must be an object");
+  checkKeys(input, ["condition", "target", "enabled"], path, errs);
+  const condition = parseCondition(input.condition, join(path, "condition"), errs);
+  const target = parseTarget(input.target, join(path, "target"), errs);
+  const enabled = input.enabled;
+  if (typeof enabled !== "boolean") fail(errs, join(path, "enabled"), "must be true or false");
+  if (condition === undefined || target === undefined || typeof enabled !== "boolean") return undefined;
+  return { condition, target, enabled };
+}
+
+function parseSwitchProfile(input: Record<string, unknown>, path: string, errs: Errors): SwitchProfile | undefined {
+  checkKeys(input, ["kind", "id", "name", "rules", "defaultTarget"], path, errs);
+  const id = parseId(input.id, join(path, "id"), errs);
+  const name = parseName(input.name, join(path, "name"), errs);
+  const defaultTarget = parseTarget(input.defaultTarget, join(path, "defaultTarget"), errs);
+
+  let rules: Rule[] | undefined;
+  const rulesPath = join(path, "rules");
+  if (!Array.isArray(input.rules)) {
+    fail(errs, rulesPath, "must be an array");
+  } else if (input.rules.length > LIMITS.rules) {
+    fail(errs, rulesPath, `must have at most ${LIMITS.rules} rules`);
+  } else {
+    const parsed = input.rules.map((r: unknown, i) => parseRule(r, join(rulesPath, i), errs));
+    if (parsed.every((r) => r !== undefined)) rules = parsed;
+  }
+
+  if (id === undefined || name === undefined || defaultTarget === undefined || rules === undefined) return undefined;
+  return { kind: "switch", id, name, rules, defaultTarget };
+}
+
+/** Every proxyId a switch refers to must be a stored proxy profile. */
+function checkTargets(profiles: StoredProfile[], errs: Errors): void {
+  const proxyIds = new Set(profiles.filter((p) => p.kind === "proxy").map((p) => p.id));
+  const check = (t: TargetRef, path: string) => {
+    if (t !== "direct" && !proxyIds.has(t.proxyId)) fail(errs, path, `refers to a proxy profile that does not exist ("${t.proxyId}")`);
+  };
+  profiles.forEach((p, i) => {
+    if (p.kind !== "switch") return;
+    const base = join("profiles", i);
+    p.rules.forEach((r, j) => check(r.target, join(join(join(base, "rules"), j), "target")));
+    check(p.defaultTarget, join(base, "defaultTarget"));
+  });
 }
 
 function parseStoredProfile(input: unknown, path: string, errs: Errors): StoredProfile | undefined {
@@ -192,9 +310,7 @@ function parseStoredProfile(input: unknown, path: string, errs: Errors): StoredP
     case "proxy":
       return parseProxyProfile(input, path, errs);
     case "switch":
-      // Switch profiles arrive with the matcher in Phase 2. Until then they are
-      // rejected rather than stored unchecked.
-      return fail(errs, join(path, "kind"), "switch profiles are not supported yet");
+      return parseSwitchProfile(input, path, errs);
     default:
       return fail(errs, join(path, "kind"), 'must be "proxy" or "switch"');
   }
@@ -221,6 +337,7 @@ function parseState(input: unknown, errs: Errors): State | undefined {
     if (seen.has(p.id)) fail(errs, join(join("profiles", i), "id"), `duplicate id "${p.id}"`);
     seen.add(p.id);
   });
+  if (profiles !== undefined) checkTargets(profiles, errs);
 
   // Look up the active id among the raw entries too, so that one invalid
   // profile is reported once and not again as a dangling activeProfileId.
@@ -246,6 +363,14 @@ export function validateProxyProfile(input: unknown): Result<ProxyProfile> {
   return run((errs) => {
     if (!isObject(input) || input.kind !== "proxy") return fail(errs, "kind", 'must be "proxy"');
     return parseProxyProfile(input, "", errs);
+  });
+}
+
+/** Syntax only: proxyId targets are checked by validateState. */
+export function validateSwitchProfile(input: unknown): Result<SwitchProfile> {
+  return run((errs) => {
+    if (!isObject(input) || input.kind !== "switch") return fail(errs, "kind", 'must be "switch"');
+    return parseSwitchProfile(input, "", errs);
   });
 }
 

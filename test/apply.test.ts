@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { applyProfile } from "../src/apply.ts";
-import type { ProxyProfile, State } from "../src/model/types.ts";
+import type { ProxyProfile, State, SwitchProfile } from "../src/model/types.ts";
+import { evalPac } from "./pac-helper.ts";
+
+function findProxy(config: chrome.proxy.ProxyConfig, url: string, host: string): string {
+  const data = config.pacScript?.data;
+  assert.ok(data !== undefined);
+  return evalPac(data)(url, host);
+}
 
 const proxy = (over: Partial<ProxyProfile> = {}): ProxyProfile => ({
   kind: "proxy",
@@ -61,19 +68,49 @@ test("selects the active profile among several", () => {
   assert.deepEqual(r.config.rules?.singleProxy, { scheme: "https", host: "b.example", port: 443 });
 });
 
-test("failover and failOpen need PAC and are refused until Phase 2", () => {
+test("failover runs as a mandatory PAC script", () => {
   const two = proxy({
     servers: [
       { scheme: "socks5", host: "100.64.0.10", port: 1080 },
-      { scheme: "socks5", host: "100.64.0.11", port: 1080 },
+      { scheme: "http", host: "[fd7a::1]", port: 3128 },
     ],
   });
-  assert.equal(applyProfile(state("p1", [two])).ok, false);
-  assert.equal(applyProfile(state("p1", [proxy({ failOpen: true })])).ok, false);
+  const r = applyProfile(state("p1", [two]));
+  assert.ok(r.ok);
+  assert.equal(r.config.mode, "pac_script");
+  assert.equal(r.config.pacScript?.mandatory, true);
+  assert.equal(findProxy(r.config, "https://example.com/", "example.com"), "SOCKS5 100.64.0.10:1080; PROXY [fd7a::1]:3128");
 });
 
-test("switch profiles are refused until Phase 2", () => {
-  const sw = { kind: "switch", id: "s1", name: "Auto", rules: [], defaultTarget: "direct" } satisfies State["profiles"][number];
+test("failOpen appends DIRECT", () => {
+  const r = applyProfile(state("p1", [proxy({ failOpen: true })]));
+  assert.ok(r.ok);
+  assert.equal(findProxy(r.config, "http://a/", "a"), "SOCKS5 100.64.0.10:1080; DIRECT");
+});
+
+test("switch profiles route per rule", () => {
+  const sw: SwitchProfile = {
+    kind: "switch",
+    id: "s1",
+    name: "Auto",
+    rules: [
+      { condition: { t: "local" }, target: "direct", enabled: true },
+      { condition: { t: "host", p: "*.example.com" }, target: { proxyId: "p1" }, enabled: true },
+      { condition: { t: "host", p: "*" }, target: "direct", enabled: false },
+    ],
+    defaultTarget: { proxyId: "p1" },
+  };
+  const r = applyProfile(state("s1", [proxy(), sw]));
+  assert.ok(r.ok);
+  assert.equal(r.config.mode, "pac_script");
+  assert.equal(r.config.pacScript?.mandatory, true);
+  assert.equal(findProxy(r.config, "http://nas/", "nas"), "DIRECT");
+  assert.equal(findProxy(r.config, "https://www.example.com/", "www.example.com"), "SOCKS5 100.64.0.10:1080");
+  assert.equal(findProxy(r.config, "https://other.org/", "other.org"), "SOCKS5 100.64.0.10:1080");
+});
+
+test("a switch with a dangling target is an error", () => {
+  const sw: SwitchProfile = { kind: "switch", id: "s1", name: "Auto", rules: [], defaultTarget: { proxyId: "gone" } };
   assert.equal(applyProfile(state("s1", [sw])).ok, false);
 });
 

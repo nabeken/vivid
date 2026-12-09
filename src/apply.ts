@@ -2,6 +2,7 @@
 // A pure function: no chrome.* calls, so it can be unit-tested in Node.
 
 import type { ProxyProfile, ProxyServer, State } from "./model/types.ts";
+import { generatePac, needsPac, planForProxy, planForSwitch, type PacPlan } from "./pac/generate.ts";
 
 export type ProxyConfig = chrome.proxy.ProxyConfig;
 
@@ -10,10 +11,8 @@ export type ApplyResult = { ok: true; config: ProxyConfig } | { ok: false; error
 /**
  * Computes the chrome.proxy.settings value for the active profile.
  *
- * `state` must already have passed validateState. Configurations that need a
- * PAC script (switch profiles, and proxy profiles with failover or failOpen)
- * are reported as errors until PAC generation lands in Phase 2. The caller
- * then leaves the current proxy settings untouched (fail closed).
+ * `state` must already have passed validateState. On an error the caller
+ * leaves the current proxy settings untouched (fail closed).
  */
 export function applyProfile(state: State): ApplyResult {
   const id = state.activeProfileId;
@@ -26,17 +25,26 @@ export function applyProfile(state: State): ApplyResult {
   switch (profile.kind) {
     case "proxy":
       return applyProxy(profile);
-    case "switch":
-      return { ok: false, error: `"${profile.name}" is a switch profile; switch profiles are not supported yet` };
+    case "switch": {
+      const planned = planForSwitch(profile, state.profiles);
+      return planned.ok ? pac(planned.plan) : planned;
+    }
+  }
+}
+
+function pac(plan: PacPlan): ApplyResult {
+  try {
+    // mandatory: an invalid script fails requests instead of falling back to DIRECT.
+    return { ok: true, config: { mode: "pac_script", pacScript: { data: generatePac(plan), mandatory: true } } };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
 }
 
 function applyProxy(profile: ProxyProfile): ApplyResult {
-  const [server, ...rest] = profile.servers;
+  const [server] = profile.servers;
   if (server === undefined) return { ok: false, error: `"${profile.name}" has no servers` };
-  if (rest.length > 0 || profile.failOpen) {
-    return { ok: false, error: `"${profile.name}" uses failover or fail-open, which needs PAC support (not implemented yet)` };
-  }
+  if (needsPac(profile)) return pac(planForProxy(profile));
   const rules: chrome.proxy.ProxyRules = { singleProxy: toChromeServer(server) };
   if (profile.bypass.length > 0) rules.bypassList = [...profile.bypass];
   return { ok: true, config: { mode: "fixed_servers", rules } };

@@ -4,9 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node build.mjs",
-    "typecheck": "tsc --noEmit",
-    "test": "node --test 'test/**/*.test.ts'",
+    "gen": "node scripts/gen-core.mjs",
+    "build": "npm run gen && node build.mjs",
+    "typecheck": "npm run gen && tsc --noEmit",
+    "test": "npm run gen && node --test 'test/**/*.test.ts'",
     "check": "npm run typecheck && npm test && npm run build"
   },
   "devDependencies": {

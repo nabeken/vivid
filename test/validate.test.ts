@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { initialState } from "../src/model/types.ts";
-import { validateHost, validateProxyProfile, validateState } from "../src/model/validate.ts";
+import { validateHost, validateProxyProfile, validateState, validateSwitchProfile } from "../src/model/validate.ts";
 
 const proxy = (over: Record<string, unknown> = {}) => ({
   kind: "proxy",
@@ -104,7 +104,7 @@ describe("validateProxyProfile", () => {
     assert.deepEqual(r.value.bypass, bypass);
   });
 
-  test("accepts several servers and failOpen (applied in Phase 2)", () => {
+  test("accepts several servers and failOpen", () => {
     const servers = [
       { scheme: "socks5", host: "100.64.0.10", port: 1080 },
       { scheme: "https", host: "[fd7a::1]", port: 443 },
@@ -202,9 +202,17 @@ describe("validateState", () => {
     }
   });
 
-  test("rejects switch profiles until Phase 2", () => {
-    const sw = { kind: "switch", id: "s1", name: "Auto", rules: [], defaultTarget: "direct" };
-    assert.deepEqual(errorPaths(validateState(state({ profiles: [proxy(), sw] }))), ["profiles[1].kind"]);
+  test("accepts a switch profile that targets stored proxies", () => {
+    const sw = { kind: "switch", id: "s1", name: "Auto", rules: [{ condition: { t: "local" }, target: "direct", enabled: true }], defaultTarget: { proxyId: "p1" } };
+    assert.ok(validateState(state({ profiles: [proxy(), sw], activeProfileId: "s1" })).ok);
+  });
+
+  test("rejects switch targets that are missing or not proxy profiles", () => {
+    const sw = (over: Record<string, unknown>) => ({ kind: "switch", id: "s1", name: "Auto", rules: [], defaultTarget: "direct", ...over });
+    assert.deepEqual(errorPaths(validateState(state({ profiles: [proxy(), sw({ defaultTarget: { proxyId: "gone" } })] }))), ["profiles[1].defaultTarget"]);
+    const rules = [{ condition: { t: "local" }, target: { proxyId: "s2" }, enabled: true }];
+    const other = sw({ id: "s2", name: "B" });
+    assert.deepEqual(errorPaths(validateState(state({ profiles: [proxy(), sw({ rules }), other] }))), ["profiles[1].rules[0].target"]);
   });
 
   test("rejects unknown kinds, fields and shapes", () => {
@@ -216,5 +224,86 @@ describe("validateState", () => {
   test("reports nested paths", () => {
     const r = validateState(state({ profiles: [proxy({ servers: [{ scheme: "socks5", host: "a b", port: 1 }] })] }));
     assert.deepEqual(errorPaths(r), ["profiles[0].servers[0].host"]);
+  });
+});
+
+describe("validateProxyProfile bypass and PAC", () => {
+  const two = [
+    { scheme: "socks5", host: "100.64.0.10", port: 1080 },
+    { scheme: "socks5", host: "100.64.0.11", port: 1080 },
+  ];
+  test("bypass is refused when the profile runs as PAC", () => {
+    assert.deepEqual(errorPaths(validateProxyProfile(proxy({ servers: two, bypass: ["<local>"] }))), ["bypass"]);
+    assert.deepEqual(errorPaths(validateProxyProfile(proxy({ failOpen: true, bypass: ["<local>"] }))), ["bypass"]);
+  });
+  test("an empty bypass is fine with PAC", () => {
+    assert.ok(validateProxyProfile(proxy({ servers: two, failOpen: true })).ok);
+  });
+});
+
+describe("validateSwitchProfile", () => {
+  const sw = (over: Record<string, unknown> = {}) => ({ kind: "switch", id: "s1", name: "Auto", rules: [], defaultTarget: "direct", ...over });
+  const rule = (condition: unknown, over: Record<string, unknown> = {}) => ({ condition, target: "direct", enabled: true, ...over });
+  const withRule = (condition: unknown) => validateSwitchProfile(sw({ rules: [rule(condition)] }));
+
+  test("accepts each condition type and normalizes patterns", () => {
+    const r = validateSwitchProfile(
+      sw({
+        rules: [
+          rule({ t: "host", p: " *.Example.COM. " }),
+          rule({ t: "host", p: "intranet" }),
+          rule({ t: "host", p: "*" }),
+          rule({ t: "host", p: "a_b.example" }),
+          rule({ t: "cidr", p: "10.0.0.0/8" }),
+          rule({ t: "cidr", p: "FD7A:115C:A1E0::/48" }),
+          rule({ t: "cidr", p: "0.0.0.0/0" }),
+          rule({ t: "local" }, { target: { proxyId: "p1" }, enabled: false }),
+        ],
+      }),
+    );
+    assert.ok(r.ok);
+    assert.deepEqual(
+      r.value.rules.map((x) => x.condition),
+      [
+        { t: "host", p: "*.example.com" },
+        { t: "host", p: "intranet" },
+        { t: "host", p: "*" },
+        { t: "host", p: "a_b.example" },
+        { t: "cidr", p: "10.0.0.0/8" },
+        { t: "cidr", p: "fd7a:115c:a1e0::/48" },
+        { t: "cidr", p: "0.0.0.0/0" },
+        { t: "local" },
+      ],
+    );
+  });
+
+  test("rejects bad host patterns", () => {
+    for (const p of ["", " ", "a b", "a/b", "a:b", "[::1]", "a;b", 'a"b', "a(b", "a+b", "a\\b", "a?b", "a$", "^a", "b\u00fccher", "x".repeat(254), 1]) {
+      assert.deepEqual(errorPaths(withRule({ t: "host", p })), ["rules[0].condition.p"], JSON.stringify(p));
+    }
+  });
+
+  test("rejects bad CIDRs", () => {
+    for (const p of ["10.0.0.0", "10.0.0.0/33", "10.0.0.0/-1", "10.0.0/8", "256.0.0.0/8", "::/129", "[::1]/128", "example.com/8", "10.0.0.0/8/8", "", 1]) {
+      assert.deepEqual(errorPaths(withRule({ t: "cidr", p })), ["rules[0].condition.p"], JSON.stringify(p));
+    }
+  });
+
+  test("rejects unknown condition types and extra fields", () => {
+    assert.deepEqual(errorPaths(withRule({ t: "regex", p: "." })), ["rules[0].condition.t"]);
+    assert.deepEqual(errorPaths(withRule({ t: "local", p: "x" })), ["rules[0].condition.p"]);
+    assert.deepEqual(errorPaths(withRule("local")), ["rules[0].condition"]);
+  });
+
+  test("rejects bad targets and flags", () => {
+    assert.deepEqual(errorPaths(validateSwitchProfile(sw({ defaultTarget: "system" }))), ["defaultTarget"]);
+    assert.deepEqual(errorPaths(validateSwitchProfile(sw({ defaultTarget: { proxyId: "direct" } }))), ["defaultTarget"]);
+    assert.deepEqual(errorPaths(validateSwitchProfile(sw({ rules: [rule({ t: "local" }, { enabled: "yes" })] }))), ["rules[0].enabled"]);
+    assert.deepEqual(errorPaths(validateSwitchProfile(sw({ rules: [rule({ t: "local" }, { target: "DIRECT" })] }))), ["rules[0].target"]);
+  });
+
+  test("limits the number of rules", () => {
+    const many = Array.from({ length: 1001 }, () => rule({ t: "local" }));
+    assert.deepEqual(errorPaths(validateSwitchProfile(sw({ rules: many }))), ["rules"]);
   });
 });

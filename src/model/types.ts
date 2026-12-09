@@ -23,8 +23,13 @@ export type ProxyProfile = {
 
 export type TargetRef = "direct" | { proxyId: string };
 
-/** Condition types are defined in Phase 2 together with src/pac/core.js. */
-export type Condition = { t: string; [key: string]: unknown };
+/**
+ * Rule conditions (docs/design.md section 7). Evaluated by src/pac/core.js.
+ *  - host:  wildcard pattern on the host. "*.example.com" also matches example.com.
+ *  - cidr:  IP range; matches only when the host is an IP literal (no DNS).
+ *  - local: dotless names, localhost, and loopback/private/link-local IP literals.
+ */
+export type Condition = { t: "host"; p: string } | { t: "cidr"; p: string } | { t: "local" };
 
 export type Rule = { condition: Condition; target: TargetRef; enabled: boolean };
 

@@ -14,6 +14,16 @@
   </header>
   <ul id="problems" class="problems" hidden></ul>
   <ul id="profiles" class="profiles"></ul>
+  <section id="tab" hidden>
+    <h2>This tab</h2>
+    <p id="tab-match" class="match"></p>
+    <form id="add-rule" class="add-rule">
+      <input id="add-pattern" aria-label="Host pattern" autocomplete="off" spellcheck="false">
+      <select id="add-target" aria-label="Target"></select>
+      <button type="submit">Add rule</button>
+    </form>
+    <ul id="add-errors" class="problems" hidden></ul>
+  </section>
   <section id="errors" hidden>
     <h2>Recent proxy errors <button id="clear-errors" type="button">Clear</button></h2>
     <ol id="error-list" class="errors"></ol>

@@ -55,17 +55,20 @@ type Profile =
   | { kind: "proxy";  id: string; name: string;
       servers: ProxyServer[];                            // tried in order (failover)
       failOpen: boolean;                                 // default false; if true, DIRECT is appended
-      bypass: string[] }                                 // bypassList when applied as fixed_servers
+      bypass: string[] }                                 // bypassList; only for one server without failOpen
   | { kind: "switch"; id: string; name: string;
       rules: Rule[];                                     // evaluated top to bottom; first match wins
       defaultTarget: TargetRef };
 
 type Rule = { condition: Condition; target: TargetRef; enabled: boolean };
 type TargetRef = "direct" | { proxyId: string };         // a switch cannot reference another switch
+type Condition = { t: "host"; p: string } | { t: "cidr"; p: string } | { t: "local" };  // section 7
 ```
 
 - **Switch profiles can only reference direct or proxy profiles (no nesting).** This removes the need for ZeroOmega's reference-graph resolution, cycle detection, and VirtualProfile.
 - Exactly one profile is active at a time: direct, system, any proxy profile, or any switch profile.
+- `bypass` is Chrome's `fixed_servers` bypass list, so it is allowed only on a proxy profile with one server and `failOpen: false`. A profile with failover or fail-open runs as PAC, where the list would not apply; the validator rejects the combination and points to switch profiles instead. When a proxy profile is the target of a switch rule, its bypass list does not apply either.
+- A proxy profile that a switch refers to cannot be deleted until the switch no longer refers to it.
 
 ## 5. Mapping the active profile to `chrome.proxy`
 
@@ -86,16 +89,21 @@ type TargetRef = "direct" | { proxyId: string };         // a switch cannot refe
 
 ```
 src/pac/core.js        ← matcher implementation; embedded verbatim into the PAC script
-   ├─(read as raw text at build time)──→ concatenated into the PAC script by the generator
-   └─(export appended at build time)───→ emitted as core.gen.mjs and imported by the extension (popup)
+   │  scripts/gen-core.mjs (run by npm build / test / typecheck)
+   ├──→ core-source.gen.mjs  the text of core.js as a string; generate.ts embeds it in PAC scripts
+   └──→ core.gen.mjs         core.js + "export { compileRules, matchRule }"; imported by the popup and the validator
 ```
+
+- Both generated files are derived from the same bytes and are not committed (`*.gen.mjs` in `.gitignore`).
+- Their types are hand-written in `core.gen.d.mts` and `core-source.gen.d.mts` (TypeScript looks for a declaration file named after the module).
+- The validator also uses `compileRules`: a condition is accepted only if the matcher compiles it, so what passes validation always loads in the PAC script.
 
 Constraints on `src/pac/core.js` (state these in a comment at the top of the file):
 
 - No `import` / `export` (they are syntax errors in a PAC script). The build script appends the export for the extension.
 - No global references. No browser APIs and no PAC built-ins (`shExpMatch`, `isInNet`, `dnsResolve`, etc.).
 - Only language features supported by Chrome's PAC environment (V8). Stay conservative, roughly ES2015.
-- Plain JavaScript, not TypeScript, so that what gets reviewed is exactly what ends up in the PAC script. Types live in a separate `core.d.ts`.
+- Plain JavaScript, not TypeScript, so that what gets reviewed is exactly what ends up in the PAC script. Types live in a separate `core.gen.d.mts`.
 - The MV3 content security policy forbids `eval` and `new Function`, so the extension cannot evaluate the PAC string and reuse it. That is why the build produces two forms.
 
 ### 6.2 Matcher interface
@@ -124,7 +132,7 @@ function compileRules(rules) { ... }
 function matchRule(compiled, url, host) { ... }
 
 /* --- data embedded by the generator --- */
-var RULES   = [{"c":{"t":"host","p":"*.example.com"}}, ...];        // conditions only
+var RULES   = [{"t":"host","p":"*.example.com"}, ...];              // conditions only
 var RESULTS = ["SOCKS5 100.64.0.10:1080", "DIRECT", ...];             // same indices as RULES
 var DEFAULT = "SOCKS5 100.64.0.10:1080; SOCKS5 100.64.0.11:1080";
 
@@ -136,6 +144,8 @@ function FindProxyForURL(url, host) {
 ```
 
 - Disabled rules (`enabled: false`) are dropped at generation time. The popup evaluates against the same filtered array so the indices stay aligned.
+- `planForSwitch` / `planForProxy` in `generate.ts` build a `PacPlan` (`rules`, `results`, `defaultResult`, and `ruleIndices` mapping back to the profile's own rule list). `generatePac` turns a plan into the script, and the popup evaluates the same plan with `core.gen.mjs`.
+- `compileRules` throws on anything it does not understand. In a PAC script that makes the script fail to load, and with `mandatory: true` requests fail instead of going DIRECT.
 
 ### 6.4 Preventing code injection (required)
 
@@ -143,18 +153,20 @@ A PAC script is executable code that decides where all traffic goes. User input 
 
 1. **Always embed data as JSON.** Take the output of `JSON.stringify`, additionally escape non-ASCII characters and U+2028/U+2029 as `\uXXXX`, and only then concatenate. Keep this in a single `safeJson()` function. Never wrap strings in quotes by hand.
 2. **Build return strings only from validated values.** `host` must strictly match an IPv4 address, a bracketed IPv6 address, or a hostname (`[A-Za-z0-9.-]`); `port` must be an integer from 1 to 65535; `scheme` must be one of the enumerated values. Reject invalid values when saving. Without this, a `host` such as `x:1; DIRECT` could silently turn a profile into fail-open.
-3. User-supplied regular expressions (if supported) are stored as strings in the JSON and compiled inside the PAC script with `new RegExp(src)`. They are never expanded as code. The extension also runs `new RegExp` at save time to detect syntax errors and rejects invalid patterns.
+3. **Check return strings again before embedding.** `generatePac` refuses any return string that is not `DIRECT` or `SOCKS5|PROXY|HTTPS host:port` entries joined with `"; "`, as a second line of defense behind validation.
+4. User-supplied regular expressions (if supported) are stored as strings in the JSON and compiled inside the PAC script with `new RegExp(src)`. They are never expanded as code. The extension also runs `new RegExp` at save time to detect syntax errors and rejects invalid patterns.
 
 ## 7. Condition types (v1)
 
 | Type | Example | Meaning |
 |---|---|---|
-| `host` | `*.example.com` | Wildcard match on the host. `*.example.com` also matches `example.com` itself (same convention as ZeroOmega). |
+| `host` | `*.example.com` | Wildcard match on the host. `*.example.com` also matches `example.com` itself (same convention as ZeroOmega). Any other `*` matches any run of characters, dots included. |
 | `host` | `internal.example.com` | Exact match. |
-| `cidr` | `10.0.0.0/8`, `100.64.0.0/10` | Evaluated **only when the host is an IP literal**. No DNS resolution. |
-| `local` | (no parameters) | Dotless hostnames, `localhost`, loopback, and private-range IP literals. |
+| `cidr` | `10.0.0.0/8`, `100.64.0.0/10`, `fd7a:115c:a1e0::/48` | Evaluated **only when the host is an IP literal**. No DNS resolution. |
+| `local` | (no parameters) | Dotless hostnames, `localhost` and `*.localhost`, and IP literals in `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `::1`, `fc00::/7`, `fe80::/10`. Not `100.64.0.0/10` (shared address space, used by Tailscale); add a `cidr` rule for that. |
 
-- Hosts are lowercased and stripped of a trailing dot before comparison.
+- Hosts are lowercased and stripped of a trailing dot and of IPv6 brackets before comparison.
+- Host patterns may contain only `a-z 0-9 . - _ *`. CIDRs are written without brackets. IPv4 ranges do not match IPv4-mapped IPv6 hosts (`::ffff:10.0.0.1`).
 - `url` conditions (matching on scheme or path) are left out of v1 because paths are invisible for https. If needed later, start with scheme matching.
 - ZeroOmega's Weekday, Time, HostLevels, Keyword, and Bypass conditions, and its AutoProxy (gfwlist) and Switchy rule-list formats, are not ported.
 - Up to a few hundred rules are expected, so a linear scan is fine. If thousands of rules become a requirement, switch exact and suffix `host` matches to map lookups. This can be done entirely inside `compileRules` without changing the interface.
@@ -237,7 +249,7 @@ chrome.proxy.settings.onChange.addListener(updateBadge);  // e.g. another extens
 
 - Switch the active profile (direct / system / each proxy / each switch).
 - When a switch profile is active, **show which rule the current tab matched and where its traffic goes** (using the index from 6.2).
-- "Add this site to a rule": build a `host` condition from the current tab's host, choose a target, and add it to the switch profile (Phase 2).
+- "Add this site to a rule": build a `host` condition from the current tab's host (editable, e.g. to `*.example.com`), choose a target, and insert it **at the top** of the switch profile so it takes effect at once. The target menu suggests the opposite of what happens now.
 - Show `levelOfControl` problems and recent proxy errors.
 
 ### Options page
@@ -290,15 +302,19 @@ The extension lives at the repository root.
 ```
 vivid/
 ├── manifest.json
-├── build.mjs                  # esbuild; emits core.gen.mjs from core.js and embeds core.js as raw text
+├── build.mjs                  # esbuild bundle into dist/
+├── scripts/
+│   └── gen-core.mjs           # core.js → core.gen.mjs and core-source.gen.mjs (6.1)
 ├── src/
 │   ├── pac/
 │   │   ├── core.js            # matcher (embedded into PAC scripts; follows the constraints in 6.1)
-│   │   ├── core.d.ts
-│   │   └── generate.ts        # settings → PAC string (safeJson, building return strings)
+│   │   ├── core.gen.d.mts
+│   │   ├── core-source.gen.d.mts
+│   │   └── generate.ts        # plan → PAC string (safeJson, building and checking return strings)
 │   ├── model/
 │   │   ├── types.ts
-│   │   └── validate.ts        # validation of host/port/scheme/regex
+│   │   ├── validate.ts        # validation of every saved value
+│   │   └── describe.ts        # display helpers shared by popup and options
 │   ├── apply.ts               # active profile → chrome.proxy value (mapping in section 5)
 │   ├── storage.ts             # chrome.storage access; every write is validated
 │   ├── status.ts              # status, problems, and badge (pure; shared by background and popup)
@@ -314,7 +330,8 @@ vivid/
     ├── core.test.ts
     ├── equivalence.test.ts    # differential tests from section 9
     ├── injection.test.ts
-    └── snapshots/
+    ├── pac-helper.ts          # evaluates a PAC script in a fresh vm context
+    └── snapshots/             # Phase 3
 ```
 
 - `npm run build` writes the unpacked extension to `dist/` (not minified, so it can be read). `npm test` runs the tests with Node's built-in test runner, which runs TypeScript directly. `npm run check` runs typecheck, tests, and build.
@@ -329,7 +346,7 @@ vivid/
 
 ### Phase 1: Fixed modes
 
-Implemented. Not yet checked by hand in Chrome.
+Implemented and checked by hand in Chrome.
 
 - [x] Switch between direct / system / proxy (single server, `fixed_servers`)
 - [x] Proxy profile editing with validation
@@ -337,16 +354,16 @@ Implemented. Not yet checked by hand in Chrome.
 - [x] Reconcile after browser restart
 - [x] Unit tests for `apply.ts` and `validate.ts`
 
-Until Phase 2, the validator rejects switch profiles, and `applyProfile` refuses proxy profiles with several servers or `failOpen: true` (they need PAC). The options page edits one server per profile.
-
 ### Phase 2: PAC generation and automatic routing
 
-- [ ] `core.js` (`host` / `cidr` / `local` conditions) with unit tests
-- [ ] `generate.ts` with injection tests
-- [ ] Differential tests (extension path vs. PAC evaluated in `vm`)
-- [ ] Switch profile editing UI
-- [ ] Multiple servers and `failOpen` for proxy profiles (via PAC)
-- [ ] Popup: "which rule matched the current tab" and "Add this site to a rule"
+Implemented. Not yet checked by hand in Chrome.
+
+- [x] `core.js` (`host` / `cidr` / `local` conditions) with unit tests
+- [x] `generate.ts` with injection tests
+- [x] Differential tests (extension path vs. PAC evaluated in `vm`)
+- [x] Switch profile editing UI
+- [x] Multiple servers and `failOpen` for proxy profiles (via PAC)
+- [x] Popup: "which rule matched the current tab" and "Add this site to a rule"
 
 ### Phase 3: Polish
 

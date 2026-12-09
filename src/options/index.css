@@ -1,17 +1,29 @@
-main { max-width: 720px; margin: 0 auto; padding: 24px; }
+main { max-width: 860px; margin: 0 auto; padding: 24px; }
 h1 { font-size: 20px; margin: 0 0 16px; }
-h2 { font-size: 15px; margin: 24px 0 8px; }
-.muted { color: var(--muted); }
+h2 { font-size: 15px; margin: 28px 0 8px; }
+h3 { font-size: 13px; margin: 0 0 6px; }
+.muted, .hint { color: var(--muted); }
+.hint { font-size: 12px; margin: 2px 0 0; }
+.warning { color: var(--danger); font-size: 12px; margin: 2px 0 0; }
 table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
-th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 th { color: var(--muted); font-weight: 500; }
 td.actions { text-align: right; white-space: nowrap; }
 td code { font-size: 12px; }
-form { display: grid; gap: 12px; }
-label { display: grid; gap: 4px; }
-fieldset { display: grid; grid-template-columns: 8em 1fr 6em; gap: 8px; border: 1px solid var(--border); border-radius: 6px; }
+#editor { margin-top: 28px; padding: 16px; border: 1px solid var(--border); border-radius: 8px; }
+#editor h2 { margin-top: 0; }
+form { display: grid; gap: 16px; }
+label.field { display: grid; gap: 4px; }
+label.check { display: flex; gap: 6px; align-items: center; }
 input, select, textarea { font: inherit; padding: 4px 6px; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 4px; }
+input[type="checkbox"] { padding: 0; }
 textarea { font-family: ui-monospace, monospace; }
-[aria-invalid="true"] { border-color: var(--danger); }
+.rows td { padding: 4px; border-bottom: none; }
+.rows input.host, .rows input.pattern { width: 100%; box-sizing: border-box; font-family: ui-monospace, monospace; }
+.rows input.port { width: 6em; }
+.rows .num { color: var(--muted); width: 2em; text-align: right; }
+.rows .disabled { opacity: 0.55; }
+.icon { min-width: 2em; }
+[aria-invalid="true"] { border-color: var(--danger); outline: 1px solid var(--danger); }
 .actions { display: flex; gap: 8px; }
 .badge { font-size: 11px; color: var(--accent); margin-left: 6px; }

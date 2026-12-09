@@ -14,3 +14,9 @@ h2 { font-size: 12px; margin: 12px 0 4px; display: flex; justify-content: space-
 .errors { margin: 0; padding-left: 18px; max-height: 160px; overflow: auto; font-size: 11px; }
 .errors time { color: var(--muted); margin-right: 4px; }
 footer { margin-top: 12px; text-align: right; }
+.match { margin: 0; overflow-wrap: anywhere; }
+.match code { font-size: 12px; }
+.match .muted { color: var(--muted); }
+.add-rule { display: grid; grid-template-columns: 1fr auto auto; gap: 4px; margin-top: 6px; }
+.add-rule input, .add-rule select { font: inherit; min-width: 0; padding: 2px 4px; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 4px; }
+.add-rule input { font-family: ui-monospace, monospace; font-size: 12px; }
