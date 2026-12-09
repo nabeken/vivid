@@ -27,3 +27,7 @@ textarea { font-family: ui-monospace, monospace; }
 [aria-invalid="true"] { border-color: var(--danger); outline: 1px solid var(--danger); }
 .actions { display: flex; gap: 8px; }
 .badge { font-size: 11px; color: var(--accent); margin-left: 6px; }
+label.field.inline { display: flex; gap: 8px; align-items: center; }
+.summary { margin: 8px 0 4px; color: var(--muted); }
+pre.code { margin: 0; padding: 8px; max-height: 480px; overflow: auto; font: 12px/1.45 ui-monospace, monospace; border: 1px solid var(--border); border-radius: 6px; white-space: pre; }
+pre.code:empty { display: none; }

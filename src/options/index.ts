@@ -6,10 +6,12 @@
 // change through chrome.storage.onChanged and reapplies.
 
 import { byId, el } from "../dom.ts";
-import { decodeTarget, describeCondition, encodeTarget, targetName, usersOf } from "../model/describe.ts";
+import { exportFileName, exportJson, parseImport } from "../model/backup.ts";
+import { decodeTarget, encodeTarget, targetName, usersOf } from "../model/describe.ts";
 import type { ProxyProfile, Scheme, State, StoredProfile, SwitchProfile } from "../model/types.ts";
 import { LIMITS, type ValidationError } from "../model/validate.ts";
-import { loadState, updateState } from "../storage.ts";
+import { preview } from "../preview.ts";
+import { loadState, replaceState, updateState } from "../storage.ts";
 
 // ---------------------------------------------------------------- drafts
 
@@ -138,6 +140,7 @@ async function refresh(): Promise<void> {
   showProblems(problems, []);
   current = loaded.value;
   renderLists(loaded.value);
+  renderPreview(loaded.value);
 }
 
 function actionButtons(state: State, p: StoredProfile): HTMLElement {
@@ -461,6 +464,93 @@ async function save(): Promise<void> {
   closeEditor();
   await refresh();
 }
+
+// ---------------------------------------------------------------- generated settings
+
+const previewSelect = byId<HTMLSelectElement>("preview-profile");
+
+function renderPreview(state: State): void {
+  const selected = previewSelect.value || state.activeProfileId;
+  const options: [string, string][] = [
+    ["direct", "Direct"],
+    ["system", "System"],
+    ...state.profiles.map((p): [string, string] => [p.id, p.name]),
+  ];
+  previewSelect.replaceChildren(
+    ...options.map(([id, name]) => el("option", { value: id }, id === state.activeProfileId ? `${name} (active)` : name)),
+  );
+  previewSelect.value = options.some(([id]) => id === selected) ? selected : state.activeProfileId;
+
+  const result = preview(state, previewSelect.value);
+  const summary = byId("preview-summary");
+  const output = byId("preview-output");
+  if (result.ok) {
+    summary.textContent = result.summary;
+    output.textContent = result.text;
+    showProblems(byId("preview-error"), []);
+  } else {
+    summary.textContent = "";
+    output.textContent = "";
+    showProblems(byId("preview-error"), [result.error]);
+  }
+}
+
+previewSelect.addEventListener("change", () => {
+  if (current !== null) renderPreview(current);
+});
+
+// ---------------------------------------------------------------- backup
+
+function backupMessage(text: string, errors: string[] = []): void {
+  byId("backup-message").textContent = text;
+  showProblems(byId("backup-errors"), errors);
+}
+
+async function exportSettings(): Promise<void> {
+  const loaded = await loadState();
+  if (!loaded.ok) {
+    backupMessage("", ["Saved settings are invalid and cannot be exported."]);
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([exportJson(loaded.value)], { type: "application/json" }));
+  const a = el("a", { href: url, download: exportFileName(new Date()) });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  backupMessage(`Exported ${loaded.value.profiles.length} profiles.`);
+}
+
+async function importSettings(file: File): Promise<void> {
+  const parsed = parseImport(await file.text());
+  if (!parsed.ok) {
+    backupMessage(`Nothing was imported from ${file.name}.`, parsed.errors.map((e) => (e.path === "" ? e.message : `${e.path}: ${e.message}`)));
+    return;
+  }
+  const next = parsed.value;
+  const active = next.profiles.find((p) => p.id === next.activeProfileId)?.name ?? next.activeProfileId;
+  const ok = confirm(
+    `Replace all profiles with the ${next.profiles.length} profiles in ${file.name}?\n\nThe active profile will become "${active}", and traffic will be routed by it at once.`,
+  );
+  if (!ok) {
+    backupMessage("Import cancelled.");
+    return;
+  }
+  const result = await replaceState(next);
+  if (!result.ok) {
+    backupMessage("Nothing was imported.", result.errors.map((e) => `${e.path}: ${e.message}`));
+    return;
+  }
+  closeEditor();
+  backupMessage(`Imported ${result.value.profiles.length} profiles from ${file.name}.`);
+}
+
+const importFile = byId<HTMLInputElement>("import-file");
+byId("export").addEventListener("click", () => void exportSettings());
+byId("import").addEventListener("click", () => importFile.click());
+importFile.addEventListener("change", () => {
+  const file = importFile.files?.[0];
+  importFile.value = ""; // allow importing the same file again
+  if (file !== undefined) void importSettings(file);
+});
 
 // ---------------------------------------------------------------- wiring
 

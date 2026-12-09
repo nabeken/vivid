@@ -189,7 +189,7 @@ The assumption that the matcher is shared must be enforced mechanically by tests
 
    produce the same result. Because `core.js` does not depend on PAC built-ins, no stubs are needed in the `vm` context.
 3. **Injection tests**: generate PAC scripts from malicious input (e.g. `"; DIRECT` in `host`, or `"]; function FindProxyForURL(){return "DIRECT"}//` in a rule pattern) and verify that behavior is unchanged or that the input is rejected at save time.
-4. **Snapshot tests**: pin the PAC output for representative configurations so that changes show up in review as diffs.
+4. **Snapshot tests**: pin the PAC output for representative configurations so that changes show up in review as diffs. They live in `test/snapshots/` as plain `.pac` files (and one JSON file for the fixed modes). A missing or changed snapshot fails the test; `npm run test:update` rewrites them, and the diff is then reviewed like code. Any change to `core.js` changes every PAC snapshot, by design.
 
 ## 10. manifest.json
 
@@ -256,8 +256,10 @@ chrome.proxy.settings.onChange.addListener(updateBadge);  // e.g. another extens
 
 - Edit proxy profiles (server order, `failOpen`, bypass list), with the validation from 6.4 at save time.
 - Edit switch profiles (add, reorder, enable/disable rules; set the default target).
-- View the generated PAC script (read-only). **Letting users inspect exactly what will run** is treated as part of earning their trust.
+- View the generated PAC script (read-only). **Letting users inspect exactly what will run** is treated as part of earning their trust. The viewer shows, for any profile, the exact value `applyProfile` would hand to Chrome: the full script for PAC-based profiles, and the `chrome.proxy` value as JSON otherwise (`src/preview.ts`).
 - Export / import settings as a JSON file. Imports go through the same validation as saves.
+  - The file is the stored state itself (`schemaVersion`, `activeProfileId`, `profiles`), pretty-printed, named `vivid-settings-YYYY-MM-DD.json`.
+  - Import replaces everything, including the active profile, after a confirmation that names the profile that will become active. Files over 1 MiB, invalid JSON, unknown fields, and other schema versions are rejected, and nothing is changed.
 
 ## 13. Making state visible
 
@@ -314,8 +316,10 @@ vivid/
 │   ├── model/
 │   │   ├── types.ts
 │   │   ├── validate.ts        # validation of every saved value
-│   │   └── describe.ts        # display helpers shared by popup and options
+│   │   ├── describe.ts        # display helpers shared by popup and options
+│   │   └── backup.ts          # export / import format
 │   ├── apply.ts               # active profile → chrome.proxy value (mapping in section 5)
+│   ├── preview.ts             # what a profile would apply, for the options page viewer
 │   ├── storage.ts             # chrome.storage access; every write is validated
 │   ├── status.ts              # status, problems, and badge (pure; shared by background and popup)
 │   ├── background.ts
@@ -330,11 +334,13 @@ vivid/
     ├── core.test.ts
     ├── equivalence.test.ts    # differential tests from section 9
     ├── injection.test.ts
+    ├── backup.test.ts         # export / import and preview
+    ├── snapshot.test.ts
     ├── pac-helper.ts          # evaluates a PAC script in a fresh vm context
-    └── snapshots/             # Phase 3
+    └── snapshots/             # pinned PAC scripts (*.pac) and fixed-mode values
 ```
 
-- `npm run build` writes the unpacked extension to `dist/` (not minified, so it can be read). `npm test` runs the tests with Node's built-in test runner, which runs TypeScript directly. `npm run check` runs typecheck, tests, and build.
+- `npm run build` writes the unpacked extension to `dist/` (not minified, so it can be read). `npm test` runs the tests with Node's built-in test runner, which runs TypeScript directly. `npm run test:update` rewrites the snapshots. `npm run check` runs typecheck, tests, and build.
 
 - Language: TypeScript (except `core.js`, which is plain JavaScript). Build with a minimal esbuild setup.
 - **Zero runtime dependencies** is the goal. No UI framework (Preact at most, if needed).
@@ -356,7 +362,7 @@ Implemented and checked by hand in Chrome.
 
 ### Phase 2: PAC generation and automatic routing
 
-Implemented. Not yet checked by hand in Chrome.
+Implemented and checked by hand in Chrome.
 
 - [x] `core.js` (`host` / `cidr` / `local` conditions) with unit tests
 - [x] `generate.ts` with injection tests
@@ -367,9 +373,11 @@ Implemented. Not yet checked by hand in Chrome.
 
 ### Phase 3: Polish
 
-- [ ] Generated PAC viewer
-- [ ] Settings export / import
-- [ ] Snapshot tests of generated output
+Implemented. Not yet checked by hand in Chrome.
+
+- [x] Generated PAC viewer
+- [x] Settings export / import
+- [x] Snapshot tests of generated output
 
 ## 17. Intentionally not implemented
 

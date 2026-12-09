@@ -34,6 +34,27 @@
     </section>
 
     <section id="editor" hidden></section>
+
+    <section>
+      <h2>Generated settings</h2>
+      <p class="muted">Exactly what vivid hands to Chrome when a profile is active. For switch profiles, and proxy profiles with several servers or fail open, this is the full PAC script.</p>
+      <label class="field inline">Profile <select id="preview-profile"></select></label>
+      <p id="preview-summary" class="summary"></p>
+      <ul id="preview-error" class="problems" hidden></ul>
+      <pre id="preview-output" class="code" tabindex="0"></pre>
+    </section>
+
+    <section>
+      <h2>Backup</h2>
+      <p class="muted">Export saves all profiles to a JSON file. Import replaces all profiles, and the active profile, with the contents of a file. The file is checked like any other change first.</p>
+      <div class="actions">
+        <button id="export" type="button">Export settings</button>
+        <button id="import" type="button">Import settings…</button>
+        <input id="import-file" type="file" accept="application/json,.json" hidden>
+      </div>
+      <ul id="backup-errors" class="problems" hidden></ul>
+      <p id="backup-message" class="muted" role="status"></p>
+    </section>
   </main>
 </body>
 </html>

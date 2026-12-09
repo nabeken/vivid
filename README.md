@@ -14,6 +14,8 @@ npm ci          # dev dependencies, as pinned in package-lock.json
 npm run check   # typecheck, tests, build
 ```
 
+Generated PAC scripts are pinned in `test/snapshots/`. When a change to them is intended, run `npm run test:update` and review the diff before committing.
+
 To upgrade Node, change the version in `mise.toml` and run `mise lock`.
 
 `npm run build` writes the unpacked extension to `dist/`. Load it from `chrome://extensions` with Developer mode on, using "Load unpacked". Chrome 150 or later is required.

@@ -44,6 +44,16 @@ export async function updateState(update: (state: State) => State): Promise<Resu
   return result;
 }
 
+/**
+ * Replaces the whole state, e.g. from an imported file. Validated like any
+ * other save. Every key is written, so nothing of the old state survives.
+ */
+export async function replaceState(input: unknown): Promise<Result<State>> {
+  const result = validateState(input);
+  if (result.ok) await chrome.storage.local.set(result.value);
+  return result;
+}
+
 export async function loadRecentErrors(): Promise<RecentError[]> {
   const { recentErrors } = await chrome.storage.session.get("recentErrors");
   return Array.isArray(recentErrors) ? (recentErrors as RecentError[]) : [];
