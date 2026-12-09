@@ -1,6 +1,6 @@
-# Design: Proxy Switcher Chrome Extension
+# Design: vivid
 
-This document describes the design of a minimal proxy-switching Chrome extension. It is informed by an analysis of [ZeroOmega](https://github.com/zero-peak/ZeroOmega) (a Manifest V3 fork of SwitchyOmega) and is intended to guide implementation.
+**vivid** is a minimal proxy-switching Chrome extension. This document describes its design. It is informed by an analysis of [ZeroOmega](https://github.com/zero-peak/ZeroOmega) (a Manifest V3 fork of SwitchyOmega) and is intended to guide implementation.
 
 ---
 
@@ -184,7 +184,7 @@ The assumption that the matcher is shared must be enforced mechanically by tests
 ```json
 {
   "manifest_version": 3,
-  "name": "<TBD>",
+  "name": "vivid",
   "version": "0.1.0",
   "minimum_chrome_version": "<TBD>",
   "permissions": ["proxy", "storage", "activeTab"],
@@ -274,8 +274,10 @@ Badge:
 
 ## 15. Project layout (proposed)
 
+The extension lives at the repository root.
+
 ```
-extension/
+vivid/
 ├── manifest.json
 ├── build.mjs                  # esbuild; emits core.gen.mjs from core.js and embeds core.js as raw text
 ├── src/
@@ -345,7 +347,7 @@ These exist in ZeroOmega but are deliberately left out. Do not port them, even w
 
 ## 18. Open questions
 
-- Extension name and `minimum_chrome_version`
+- `minimum_chrome_version`
 - Incognito handling (whether to use `incognito_persistent`)
 - Whether to include regex conditions in v1 (if so, follow 6.4 item 3)
 - Whether to support `scheme: "https"` (TLS connection to the proxy)
