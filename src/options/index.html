@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>vivid options</title>
+  <link rel="stylesheet" href="../common.css">
+  <link rel="stylesheet" href="index.css">
+  <script type="module" src="index.js"></script>
+</head>
+<body>
+  <main>
+    <h1>vivid</h1>
+    <ul id="problems" class="problems" hidden></ul>
+
+    <section>
+      <h2>Proxy profiles</h2>
+      <p id="empty" class="muted" hidden>No proxy profiles yet.</p>
+      <table id="profiles">
+        <thead><tr><th>Name</th><th>Server</th><th>Bypass</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <button id="add" type="button">Add proxy profile</button>
+    </section>
+
+    <section id="editor" hidden>
+      <h2 id="editor-title">Add proxy profile</h2>
+      <form id="form" novalidate>
+        <label>Name <input name="name" required maxlength="64" autocomplete="off"></label>
+        <fieldset>
+          <legend>Server</legend>
+          <label>Scheme
+            <select name="scheme">
+              <option value="socks5">SOCKS5</option>
+              <option value="http">HTTP</option>
+              <option value="https">HTTPS</option>
+            </select>
+          </label>
+          <label>Host <input name="host" required placeholder="100.64.0.10" autocomplete="off" spellcheck="false"></label>
+          <label>Port <input name="port" required inputmode="numeric" placeholder="1080" autocomplete="off"></label>
+        </fieldset>
+        <label>Bypass list (one per line)
+          <textarea name="bypass" rows="4" spellcheck="false" placeholder="&lt;local&gt;&#10;*.example.com&#10;10.0.0.0/8"></textarea>
+        </label>
+        <ul id="form-errors" class="problems" hidden></ul>
+        <div class="actions">
+          <button type="submit">Save</button>
+          <button id="cancel" type="button">Cancel</button>
+        </div>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

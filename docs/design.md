@@ -186,7 +186,7 @@ The assumption that the matcher is shared must be enforced mechanically by tests
   "manifest_version": 3,
   "name": "vivid",
   "version": "0.1.0",
-  "minimum_chrome_version": "<TBD>",
+  "minimum_chrome_version": "150",
   "permissions": ["proxy", "storage", "activeTab"],
   "background": { "service_worker": "background.js", "type": "module" },
   "action": { "default_popup": "popup/index.html" },
@@ -196,6 +196,7 @@ The assumption that the matcher is shared must be enforced mechanically by tests
 
 - `activeTab` is used only to read the URL of the active tab when the popup is opened. It does not trigger a permission warning. The `tabs` permission is not requested.
 - No host permissions are requested.
+- `minimum_chrome_version` is 150: a version that is actually tested, with about six months of margin for managed machines that update late. The lowest version the APIs allow is 102 (`chrome.storage.session`). The esbuild target (`chrome150`) is kept in step with it.
 
 ## 11. Service worker behavior
 
@@ -217,9 +218,15 @@ chrome.proxy.onProxyError.addListener((d) => {
 
 chrome.runtime.onStartup.addListener(reconcile);
 chrome.runtime.onInstalled.addListener(reconcile);
-// reconcile: recompute the settings value from the saved active profile and,
-//            if it differs from chrome.proxy.settings.get(), reapply it.
+// reconcile: recompute the settings value from the saved active profile and reapply it.
+//            Setting the same value again is harmless, so it always reapplies.
+chrome.proxy.settings.onChange.addListener(updateBadge);  // e.g. another extension takes over
 ```
+
+- Handlers run one at a time through an in-memory promise queue. Otherwise two reconciles started close together could finish out of order and apply a stale profile. The queue holds no state; every task reads storage itself.
+- If the saved state fails validation, or the active profile cannot be turned into a settings value, the current proxy settings are left as they are (no fallback to DIRECT) and the problem is shown in the badge and the popup.
+- Messages are accepted only from the extension's own pages (`sender.id === chrome.runtime.id`).
+- Activating a profile clears `recentErrors`, since they describe the previous profile.
 
 - PAC generation is a pure function from saved settings to a PAC string, so it produces the same result no matter how many times the service worker is restarted. Nothing depends on in-memory caches.
 - `scope` is `"regular"`. Incognito handling is an open question.
@@ -253,8 +260,9 @@ Check `levelOfControl` from `chrome.proxy.settings.get({})` and display it:
 
 Badge:
 
-- Users can choose a color per profile (defaults: direct = gray, system = blue, proxy/switch = green shades).
-- Red on `onProxyError`, or when `levelOfControl` indicates a problem.
+- Text: `DIR` for direct, `SYS` for system, otherwise the first three characters of the profile name.
+- Color: direct = gray, system = blue, proxy/switch = green. Per-profile colors chosen by the user are not implemented yet.
+- Red with the text `!` on `onProxyError`, when `levelOfControl` indicates a problem, or when the saved state cannot be applied. The tooltip lists the problems.
 
 ## 14. Storage schema
 
@@ -266,10 +274,13 @@ Badge:
   profiles: Profile[]        // types from section 4; direct/system are built-in and not stored
 }
 // chrome.storage.session
-{ recentErrors: Array<{ at: number; error: string; details?: string }> }  // last N entries
+{ recentErrors: Array<{ at: number; error: string; details?: string; fatal: boolean }> }  // last 20 entries
 ```
 
 - `schemaVersion` exists from day one so that future migrations stay a single simple function.
+- Empty storage means a fresh install: the state is `{ schemaVersion: 1, activeProfileId: "system", profiles: [] }`.
+- Writes go through `updateState(fn)` in `src/storage.ts`: load, apply `fn`, validate, and write only the top-level keys that changed, so that the popup and the options page do not overwrite each other's changes.
+- A profile that is active cannot be deleted. The user switches to another profile first.
 - Everything goes through the validator before being saved, whether it comes from the UI or from an import. There is exactly one validator, in `src/model/validate.ts`.
 
 ## 15. Project layout (proposed)
@@ -289,29 +300,42 @@ vivid/
 │   │   ├── types.ts
 │   │   └── validate.ts        # validation of host/port/scheme/regex
 │   ├── apply.ts               # active profile → chrome.proxy value (mapping in section 5)
+│   ├── storage.ts             # chrome.storage access; every write is validated
+│   ├── status.ts              # status, problems, and badge (pure; shared by background and popup)
 │   ├── background.ts
+│   ├── dom.ts                 # DOM helpers; text only via textContent
+│   ├── common.css
 │   ├── popup/
 │   └── options/
 └── test/
+    ├── apply.test.ts
+    ├── validate.test.ts
+    ├── status.test.ts
     ├── core.test.ts
     ├── equivalence.test.ts    # differential tests from section 9
     ├── injection.test.ts
     └── snapshots/
 ```
 
+- `npm run build` writes the unpacked extension to `dist/` (not minified, so it can be read). `npm test` runs the tests with Node's built-in test runner, which runs TypeScript directly. `npm run check` runs typecheck, tests, and build.
+
 - Language: TypeScript (except `core.js`, which is plain JavaScript). Build with a minimal esbuild setup.
 - **Zero runtime dependencies** is the goal. No UI framework (Preact at most, if needed).
-- Keep devDependencies minimal and commit the lockfile.
+- Keep devDependencies minimal and commit the lockfile. Currently: `esbuild`, `typescript`, `@types/chrome`, `@types/node`. No test framework.
 
 ## 16. Implementation phases and completion criteria
 
 ### Phase 1: Fixed modes
 
-- [ ] Switch between direct / system / proxy (single server, `fixed_servers`)
-- [ ] Proxy profile editing with validation
-- [ ] `levelOfControl` display, badge, visibility of `onProxyError`
-- [ ] Reconcile after browser restart
-- [ ] Unit tests for `apply.ts` and `validate.ts`
+Implemented. Not yet checked by hand in Chrome.
+
+- [x] Switch between direct / system / proxy (single server, `fixed_servers`)
+- [x] Proxy profile editing with validation
+- [x] `levelOfControl` display, badge, visibility of `onProxyError`
+- [x] Reconcile after browser restart
+- [x] Unit tests for `apply.ts` and `validate.ts`
+
+Until Phase 2, the validator rejects switch profiles, and `applyProfile` refuses proxy profiles with several servers or `failOpen: true` (they need PAC). The options page edits one server per profile.
 
 ### Phase 2: PAC generation and automatic routing
 
@@ -347,7 +371,6 @@ These exist in ZeroOmega but are deliberately left out. Do not port them, even w
 
 ## 18. Open questions
 
-- `minimum_chrome_version`
 - Incognito handling (whether to use `incognito_persistent`)
 - Whether to include regex conditions in v1 (if so, follow 6.4 item 3)
 - Whether to support `scheme: "https"` (TLS connection to the proxy)

@@ -1,0 +1,17 @@
+main { max-width: 720px; margin: 0 auto; padding: 24px; }
+h1 { font-size: 20px; margin: 0 0 16px; }
+h2 { font-size: 15px; margin: 24px 0 8px; }
+.muted { color: var(--muted); }
+table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; }
+td.actions { text-align: right; white-space: nowrap; }
+td code { font-size: 12px; }
+form { display: grid; gap: 12px; }
+label { display: grid; gap: 4px; }
+fieldset { display: grid; grid-template-columns: 8em 1fr 6em; gap: 8px; border: 1px solid var(--border); border-radius: 6px; }
+input, select, textarea { font: inherit; padding: 4px 6px; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 4px; }
+textarea { font-family: ui-monospace, monospace; }
+[aria-invalid="true"] { border-color: var(--danger); }
+.actions { display: flex; gap: 8px; }
+.badge { font-size: 11px; color: var(--accent); margin-left: 6px; }
