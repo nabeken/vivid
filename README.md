@@ -1,5 +1,7 @@
 # vivid
 
+[![check](https://github.com/nabeken/vivid/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/nabeken/vivid/actions/workflows/check.yml?query=branch%3Amain)
+
 `vivid` is a Chromium extension that switches proxies based on the URL. It builds a PAC script and passes it to `chrome.proxy.settings`.
 
 See [docs/design.md](docs/design.md) for the design, and [docs/release-qa.md](docs/release-qa.md) for the manual checks before a release.
