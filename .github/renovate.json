@@ -1,0 +1,9 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "github>nabeken/renovate-config-oss",
+    "config:best-practices"
+  ],
+  "labels": ["dependencies"],
+  "osvVulnerabilityAlerts": true
+}
