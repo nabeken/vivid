@@ -28,6 +28,48 @@ describe("host", () => {
   table({ t: "host", p: "a-b_c.example" }, ["a-b_c.example"], ["abc.example"]);
   table({ t: "host", p: "10.0.0.1" }, ["10.0.0.1"], ["10.0.0.10", "10.0.0.1.example"]);
   table({ t: "host", p: "a.b" }, ["a.b"], ["axb"]);
+  table({ t: "host", p: "a**b" }, ["ab", "axb", "a.x.b"], ["ba", "abx"]);
+  table({ t: "host", p: "*.*.example.com" }, ["a.example.com", "a.b.example.com"], ["example.com", "xexample.com"]);
+  table({ t: "host", p: "ab*ba" }, ["abba", "abxba"], ["aba", "ab", "ba"]);
+
+  // The matcher used to be a RegExp, where several "*" could backtrack
+  // exponentially. This pattern and host took about 48 seconds then.
+  test("many wildcards stay fast", () => {
+    const compiled = compileRules([{ t: "host", p: `${"*a".repeat(60)}*b` }]);
+    const host = `${"a".repeat(240)}.example.com`;
+    const start = performance.now();
+    assert.equal(matchRule(compiled, "", host), -1);
+    assert.equal(matchRule(compiled, "", `${host}b`), 0);
+    assert.ok(performance.now() - start < 100, "matching took too long");
+  });
+
+  // Reference semantics: the RegExp the matcher replaced. Short random
+  // patterns and hosts keep its backtracking harmless here.
+  test("agrees with the RegExp reference on random patterns", () => {
+    const reference = (p: string) => {
+      let prefix = "";
+      if (p.startsWith("*.")) {
+        prefix = "(?:.*\\.)?";
+        p = p.slice(2);
+      }
+      return new RegExp(`^${prefix}${p.replace(/\./g, "\\.").replace(/\*/g, ".*")}$`);
+    };
+    let seed = 42;
+    const next = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed % n;
+    };
+    const pick = (chars: string, max: number) => {
+      let out = "";
+      for (let len = 1 + next(max); out.length < len; ) out += chars[next(chars.length)];
+      return out;
+    };
+    for (let i = 0; i < 2000; i++) {
+      const p = (next(4) === 0 ? "*." : "") + pick("ab.*", 6);
+      const host = pick("ab.", 8);
+      assert.equal(matches({ t: "host", p }, host), reference(p).test(host.replace(/\.$/, "")), `${p} vs ${host}`);
+    }
+  });
 });
 
 describe("cidr", () => {
@@ -128,6 +170,8 @@ describe("core.js source", () => {
       "LOCAL_COMPILED",
       "compileHostPattern",
       "compileRules",
+      "globMatch",
+      "hostMatches",
       "inCidr",
       "isLocal",
       "matchRule",

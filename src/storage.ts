@@ -18,40 +18,56 @@ async function load(): Promise<{ result: Result<State>; fresh: boolean }> {
 }
 
 /**
- * Loads the state, applies `update`, validates the result, and saves it.
- * Only top-level keys whose value changed are written, so that an options
- * page saving `profiles` and the popup changing `activeProfileId` at the
- * same time do not overwrite each other.
+ * Every write of State holds this Web Lock. The popup, the options page and
+ * the service worker share one lock manager (same extension origin), so a
+ * read, validate and write sequence can't interleave with another context's.
  */
-export async function updateState(update: (state: State) => State): Promise<Result<State>> {
-  const { result: loaded, fresh } = await load();
-  if (!loaded.ok) return loaded;
-  const result = validateState(update(structuredClone(loaded.value)));
-  if (!result.ok) return result;
+const STATE_LOCK = "vivid-state";
 
-  if (fresh) {
-    // Nothing is stored yet: write every key once.
-    await chrome.storage.local.set(result.value);
-    return result;
-  }
-  const changed: Partial<State> = {};
-  for (const key of Object.keys(result.value) as (keyof State)[]) {
-    if (JSON.stringify(result.value[key]) !== JSON.stringify(loaded.value[key])) {
-      Object.assign(changed, { [key]: result.value[key] });
+function withStateLock<T>(fn: () => Promise<T>): Promise<T> {
+  return navigator.locks.request(STATE_LOCK, fn);
+}
+
+/**
+ * Loads the state, applies `update`, validates the result, and saves it, all
+ * while holding the state lock. `update` gets the latest saved state, so it
+ * must make its change relative to that, not to an older copy.
+ *
+ * Only top-level keys whose value changed are written.
+ */
+export function updateState(update: (state: State) => State): Promise<Result<State>> {
+  return withStateLock(async () => {
+    const { result: loaded, fresh } = await load();
+    if (!loaded.ok) return loaded;
+    const result = validateState(update(structuredClone(loaded.value)));
+    if (!result.ok) return result;
+
+    if (fresh) {
+      // Nothing is stored yet: write every key once.
+      await chrome.storage.local.set(result.value);
+      return result;
     }
-  }
-  if (Object.keys(changed).length > 0) await chrome.storage.local.set(changed);
-  return result;
+    const changed: Partial<State> = {};
+    for (const key of Object.keys(result.value) as (keyof State)[]) {
+      if (JSON.stringify(result.value[key]) !== JSON.stringify(loaded.value[key])) {
+        Object.assign(changed, { [key]: result.value[key] });
+      }
+    }
+    if (Object.keys(changed).length > 0) await chrome.storage.local.set(changed);
+    return result;
+  });
 }
 
 /**
  * Replaces the whole state, e.g. from an imported file. Validated like any
  * other save. Every key is written, so nothing of the old state survives.
  */
-export async function replaceState(input: unknown): Promise<Result<State>> {
-  const result = validateState(input);
-  if (result.ok) await chrome.storage.local.set(result.value);
-  return result;
+export function replaceState(input: unknown): Promise<Result<State>> {
+  return withStateLock(async () => {
+    const result = validateState(input);
+    if (result.ok) await chrome.storage.local.set(result.value);
+    return result;
+  });
 }
 
 export async function loadRecentErrors(): Promise<RecentError[]> {

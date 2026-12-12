@@ -135,15 +135,46 @@ function inCidr(ip, cidr) {
 
 // "*.example.com" matches example.com and every subdomain. Any other "*"
 // matches any run of characters, dots included.
+//
+// A pattern compiles to a list of alternatives, each a list of literal
+// segments that sit between the "*"s. Matching is done by globMatch, not by a
+// RegExp: a RegExp with several ".*" can backtrack exponentially, and a
+// pattern such as "*a*a*a*a*a*a*a*a*b" would then stall every request.
 function compileHostPattern(p) {
   if (typeof p !== "string" || !HOST_PATTERN.test(p)) throw new Error("invalid host pattern: " + p);
-  var prefix = "";
   if (p.slice(0, 2) === "*.") {
-    prefix = "(?:.*\\.)?";
-    p = p.slice(2);
+    var body = p.slice(2);
+    return [body.split("*"), ("*." + body).split("*")];
   }
-  var body = p.replace(/\./g, "\\.").replace(/\*/g, ".*");
-  return new RegExp("^" + prefix + body + "$");
+  return [p.split("*")];
+}
+
+// True if s matches the segments of one alternative. The first segment must
+// be a prefix, the last a suffix, and the ones between are found left to
+// right. Leftmost matching is enough because the segments are literal, so the
+// time is at most proportional to length(s) * length(pattern).
+function globMatch(segs, s) {
+  var n = segs.length;
+  if (n === 1) return s === segs[0];
+  var first = segs[0];
+  var last = segs[n - 1];
+  var end = s.length - last.length;
+  if (end < first.length) return false;
+  if (s.slice(0, first.length) !== first || s.slice(end) !== last) return false;
+  var pos = first.length;
+  for (var i = 1; i < n - 1; i++) {
+    var at = s.indexOf(segs[i], pos);
+    if (at < 0 || at + segs[i].length > end) return false;
+    pos = at + segs[i].length;
+  }
+  return true;
+}
+
+function hostMatches(alternatives, h) {
+  for (var i = 0; i < alternatives.length; i++) {
+    if (globMatch(alternatives[i], h)) return true;
+  }
+  return false;
 }
 
 var LOCAL_COMPILED = null;
@@ -167,7 +198,7 @@ function compileRules(conditions) {
   var compiled = [];
   for (var i = 0; i < conditions.length; i++) {
     var c = conditions[i];
-    if (c.t === "host") compiled.push({ t: "host", re: compileHostPattern(c.p) });
+    if (c.t === "host") compiled.push({ t: "host", alts: compileHostPattern(c.p) });
     else if (c.t === "cidr") compiled.push({ t: "cidr", cidr: parseCidr(c.p) });
     else if (c.t === "local") compiled.push({ t: "local" });
     else throw new Error("unknown condition type: " + c.t);
@@ -183,7 +214,7 @@ function matchRule(compiled, url, host) {
   for (var i = 0; i < compiled.length; i++) {
     var c = compiled[i];
     if (c.t === "host") {
-      if (c.re.test(h)) return i;
+      if (hostMatches(c.alts, h)) return i;
     } else if (c.t === "cidr") {
       if (ip !== null && inCidr(ip, c.cidr)) return i;
     } else if (c.t === "local") {

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { exportFileName, exportJson, MAX_IMPORT_BYTES, parseImport } from "../src/model/backup.ts";
-import type { State } from "../src/model/types.ts";
+import { exportFileName, exportJson, MAX_IMPORT_BYTES, parseImport, STORAGE_QUOTA_BYTES } from "../src/model/backup.ts";
+import type { Rule, State, SwitchProfile } from "../src/model/types.ts";
+import { LIMITS } from "../src/model/validate.ts";
 import { preview } from "../src/preview.ts";
 
 const state: State = {
@@ -24,10 +25,39 @@ test("export then import round-trips", () => {
   assert.deepEqual(parseImport(exportJson(state)), { ok: true, value: state });
 });
 
-test("export is readable JSON with a trailing newline", () => {
+test("export is compact JSON with a trailing newline", () => {
   const text = exportJson(state);
+  assert.ok(text.startsWith('{"schemaVersion":1,'));
   assert.ok(text.endsWith("}\n"));
-  assert.ok(text.includes('\n  "schemaVersion": 1,'));
+  assert.equal(text.indexOf("\n"), text.length - 1);
+});
+
+// How chrome.storage.local counts a state against its quota.
+const storedBytes = (s: State) =>
+  Object.entries(s).reduce((n, [k, v]) => n + k.length + new TextEncoder().encode(JSON.stringify(v)).length, 0);
+
+test("a state that fills storage can be exported and imported again", () => {
+  // Switch profiles at the rule limit with long patterns, added until one
+  // more would no longer fit in storage.
+  const rules: Rule[] = [];
+  for (let i = 0; i < LIMITS.rules; i++) {
+    const p = `${String(i).padStart(4, "0")}.${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.${"d".repeat(60)}`;
+    rules.push({ condition: { t: "host", p: p.slice(0, LIMITS.patternLength) }, target: "direct", enabled: true });
+  }
+  const big: State = { schemaVersion: 1, activeProfileId: "direct", profiles: [] };
+  for (let i = 0; i < LIMITS.profiles; i++) {
+    const sw: SwitchProfile = { kind: "switch", id: `s${i}`, name: `Switch ${i}`, rules, defaultTarget: "direct" };
+    const next = { ...big, profiles: [...big.profiles, sw] };
+    if (storedBytes(next) > STORAGE_QUOTA_BYTES) break;
+    big.profiles = next.profiles;
+  }
+  assert.ok(storedBytes(big) > STORAGE_QUOTA_BYTES * 0.95, "the test state should nearly fill storage");
+
+  const text = exportJson(big);
+  assert.ok(new TextEncoder().encode(text).length <= MAX_IMPORT_BYTES);
+  const r = parseImport(text);
+  assert.ok(r.ok, r.ok ? "" : JSON.stringify(r.errors.slice(0, 3)));
+  assert.equal(r.value.profiles.length, big.profiles.length);
 });
 
 test("file name uses the local date", () => {

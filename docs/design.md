@@ -111,7 +111,7 @@ Constraints on `src/pac/core.js` (state these in a comment at the top of the fil
 ```js
 // src/pac/core.js (pseudocode)
 
-// Called once at the top level. Preprocessing such as wildcard → regex conversion.
+// Called once at the top level. Preprocessing such as splitting wildcard patterns into literal segments.
 function compileRules(rules) { /* → compiled */ }
 
 // Called for every request. Returns the index of the first matching rule, or -1.
@@ -154,13 +154,13 @@ A PAC script is executable code that decides where all traffic goes. User input 
 1. **Always embed data as JSON.** Take the output of `JSON.stringify`, additionally escape non-ASCII characters and U+2028/U+2029 as `\uXXXX`, and only then concatenate. Keep this in a single `safeJson()` function. Never wrap strings in quotes by hand.
 2. **Build return strings only from validated values.** `host` must strictly match an IPv4 address, a bracketed IPv6 address, or a hostname (`[A-Za-z0-9.-]`); `port` must be an integer from 1 to 65535; `scheme` must be one of the enumerated values. Reject invalid values when saving. Without this, a `host` such as `x:1; DIRECT` could silently turn a profile into fail-open.
 3. **Check return strings again before embedding.** `generatePac` refuses any return string that is not `DIRECT` or `SOCKS5|PROXY|HTTPS host:port` entries joined with `"; "`, as a second line of defense behind validation.
-4. User-supplied regular expressions (if supported) are stored as strings in the JSON and compiled inside the PAC script with `new RegExp(src)`. They are never expanded as code. The extension also runs `new RegExp` at save time to detect syntax errors and rejects invalid patterns.
+4. User-supplied regular expressions (if supported) are stored as strings in the JSON and compiled inside the PAC script with `new RegExp(src)`. They are never expanded as code. The extension also runs `new RegExp` at save time to detect syntax errors and rejects invalid patterns. A syntax check is not enough on its own: a valid regular expression can still backtrack exponentially and stall every request, so regex conditions would also need a guard against that.
 
 ## 7. Condition types (v1)
 
 | Type | Example | Meaning |
 |---|---|---|
-| `host` | `*.example.com` | Wildcard match on the host. `*.example.com` also matches `example.com` itself (same convention as ZeroOmega). Any other `*` matches any run of characters, dots included. |
+| `host` | `*.example.com` | Wildcard match on the host. `*.example.com` also matches `example.com` itself (same convention as ZeroOmega). Any other `*` matches any run of characters, dots included. Matched by a linear segment matcher, not a RegExp: a RegExp with several `.*` can backtrack exponentially, and one bad pattern would stall every request. |
 | `host` | `internal.example.com` | Exact match. |
 | `cidr` | `10.0.0.0/8`, `100.64.0.0/10`, `fd7a:115c:a1e0::/48` | Evaluated **only when the host is an IP literal**. No DNS resolution. |
 | `local` | (no parameters) | Dotless hostnames, `localhost` and `*.localhost`, and IP literals in `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `::1`, `fc00::/7`, `fe80::/10`. Not `100.64.0.0/10` (shared address space, used by Tailscale); add a `cidr` rule for that. |
@@ -258,8 +258,8 @@ chrome.proxy.settings.onChange.addListener(updateBadge);  // e.g. another extens
 - Edit switch profiles (add, reorder, enable/disable rules; set the default target).
 - View the generated PAC script (read-only). **Letting users inspect exactly what will run** is treated as part of earning their trust. The viewer shows, for any profile, the exact value `applyProfile` would hand to Chrome: the full script for PAC-based profiles, and the `chrome.proxy` value as JSON otherwise (`src/preview.ts`).
 - Export / import settings as a JSON file. Imports go through the same validation as saves.
-  - The file is the stored state itself (`schemaVersion`, `activeProfileId`, `profiles`), pretty-printed, named `vivid-settings-YYYY-MM-DD.json`.
-  - Import replaces everything, including the active profile, after a confirmation that names the profile that will become active. Files over 1 MiB, invalid JSON, unknown fields, and other schema versions are rejected, and nothing is changed.
+  - The file is the stored state itself (`schemaVersion`, `activeProfileId`, `profiles`) as compact JSON, named `vivid-settings-YYYY-MM-DD.json`.
+  - Import replaces everything, including the active profile, after a confirmation that names the profile that will become active. Files larger than the `chrome.storage.local` quota (10 MiB, plus 1 KiB for JSON punctuation), invalid JSON, unknown fields, and other schema versions are rejected, and nothing is changed.
 
 ## 13. Making state visible
 
@@ -293,7 +293,7 @@ Badge:
 
 - `schemaVersion` exists from day one so that future migrations stay a single simple function.
 - Empty storage means a fresh install: the state is `{ schemaVersion: 1, activeProfileId: "system", profiles: [] }`.
-- Writes go through `updateState(fn)` in `src/storage.ts`: load, apply `fn`, validate, and write only the top-level keys that changed, so that the popup and the options page do not overwrite each other's changes.
+- Writes go through `updateState(fn)` in `src/storage.ts`: load, apply `fn`, validate, and write only the top-level keys that changed. `updateState` and `replaceState` hold one Web Lock (`navigator.locks`, shared by the popup, the options page and the service worker) for the whole sequence, so concurrent saves cannot lose each other's changes or combine into an invalid state. `fn` gets the latest saved state and makes its change relative to it.
 - A profile that is active cannot be deleted. The user switches to another profile first.
 - Everything goes through the validator before being saved, whether it comes from the UI or from an import. There is exactly one validator, in `src/model/validate.ts`.
 

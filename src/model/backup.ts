@@ -5,11 +5,24 @@
 import type { State } from "./types.ts";
 import { validateState, type Result } from "./validate.ts";
 
-/** Imports larger than this are refused before parsing. */
-export const MAX_IMPORT_BYTES = 1024 * 1024;
+/**
+ * chrome.storage.local.QUOTA_BYTES without the unlimitedStorage permission.
+ * Chrome measures it as the JSON of every stored value plus every key's
+ * length, so no saved state is larger than this.
+ */
+export const STORAGE_QUOTA_BYTES = 10 * 1024 * 1024;
 
+/**
+ * Imports larger than this are refused before parsing. The export is compact
+ * JSON of the stored keys, which adds only braces, quotes, colons and commas
+ * to what the quota counts, so every state that fits in storage can be
+ * exported and imported again.
+ */
+export const MAX_IMPORT_BYTES = STORAGE_QUOTA_BYTES + 1024;
+
+/** Compact JSON: pretty-printing could push a state that fits in storage past MAX_IMPORT_BYTES. */
 export function exportJson(state: State): string {
-  return `${JSON.stringify(state, null, 2)}\n`;
+  return `${JSON.stringify(state)}\n`;
 }
 
 /** "vivid-settings-2026-12-10.json", in local time. */
@@ -20,7 +33,7 @@ export function exportFileName(now: Date): string {
 
 export function parseImport(text: string): Result<State> {
   if (new TextEncoder().encode(text).length > MAX_IMPORT_BYTES) {
-    return { ok: false, errors: [{ path: "", message: `file is larger than ${MAX_IMPORT_BYTES / 1024} KiB` }] };
+    return { ok: false, errors: [{ path: "", message: `file is larger than ${STORAGE_QUOTA_BYTES / (1024 * 1024)} MiB` }] };
   }
   let data: unknown;
   try {
