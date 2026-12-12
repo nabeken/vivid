@@ -1,6 +1,12 @@
 // Display helpers shared by the popup and the options page.
 
 import type { Condition, StoredProfile, TargetRef } from "./types.ts";
+import type { ValidationError } from "./validate.ts";
+
+/** "path: message", or just the message for errors about the whole state (empty path), such as a failed save. */
+export function describeError(e: ValidationError, path: string = e.path): string {
+  return e.path === "" ? e.message : `${path}: ${e.message}`;
+}
 
 /** Encodes a target as a <select> value: "direct" or "proxy:<id>". */
 export function encodeTarget(t: TargetRef): string {

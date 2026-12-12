@@ -1,6 +1,7 @@
 // chrome.storage access (docs/design.md section 14).
 // Every write of State goes through validateState first.
 
+import { STORAGE_QUOTA_BYTES } from "./model/backup.ts";
 import { initialState, type RecentError, type State } from "./model/types.ts";
 import { validateState, type Result } from "./model/validate.ts";
 
@@ -29,11 +30,35 @@ function withStateLock<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * Writes to chrome.storage.local. A failed write (most likely the quota)
+ * becomes an error result instead of a rejected promise, so that callers show
+ * it like any validation error. chrome.storage writes are atomic: on failure
+ * nothing of `items` is stored.
+ */
+async function save(items: Partial<State>, result: Result<State> & { ok: true }): Promise<Result<State>> {
+  try {
+    await chrome.storage.local.set(items);
+    return result;
+  } catch (e) {
+    return { ok: false, errors: [{ path: "", message: saveErrorMessage(e) }] };
+  }
+}
+
+export function saveErrorMessage(e: unknown): string {
+  const message = e instanceof Error ? e.message : String(e);
+  if (/quota/i.test(message)) {
+    return `Not saved: the settings would exceed Chrome's storage limit of ${STORAGE_QUOTA_BYTES / (1024 * 1024)} MiB. Remove some profiles or rules and try again.`;
+  }
+  return `Not saved: ${message}`;
+}
+
+/**
  * Loads the state, applies `update`, validates the result, and saves it, all
  * while holding the state lock. `update` gets the latest saved state, so it
  * must make its change relative to that, not to an older copy.
  *
- * Only top-level keys whose value changed are written.
+ * Only top-level keys whose value changed are written. A failed write is
+ * returned as an error with an empty path.
  */
 export function updateState(update: (state: State) => State): Promise<Result<State>> {
   return withStateLock(async () => {
@@ -44,8 +69,7 @@ export function updateState(update: (state: State) => State): Promise<Result<Sta
 
     if (fresh) {
       // Nothing is stored yet: write every key once.
-      await chrome.storage.local.set(result.value);
-      return result;
+      return save(result.value, result);
     }
     const changed: Partial<State> = {};
     for (const key of Object.keys(result.value) as (keyof State)[]) {
@@ -53,8 +77,7 @@ export function updateState(update: (state: State) => State): Promise<Result<Sta
         Object.assign(changed, { [key]: result.value[key] });
       }
     }
-    if (Object.keys(changed).length > 0) await chrome.storage.local.set(changed);
-    return result;
+    return Object.keys(changed).length > 0 ? save(changed, result) : result;
   });
 }
 
@@ -65,8 +88,7 @@ export function updateState(update: (state: State) => State): Promise<Result<Sta
 export function replaceState(input: unknown): Promise<Result<State>> {
   return withStateLock(async () => {
     const result = validateState(input);
-    if (result.ok) await chrome.storage.local.set(result.value);
-    return result;
+    return result.ok ? save(result.value, result) : result;
   });
 }
 

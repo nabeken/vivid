@@ -294,6 +294,7 @@ Badge:
 - `schemaVersion` exists from day one so that future migrations stay a single simple function.
 - Empty storage means a fresh install: the state is `{ schemaVersion: 1, activeProfileId: "system", profiles: [] }`.
 - Writes go through `updateState(fn)` in `src/storage.ts`: load, apply `fn`, validate, and write only the top-level keys that changed. `updateState` and `replaceState` hold one Web Lock (`navigator.locks`, shared by the popup, the options page and the service worker) for the whole sequence, so concurrent saves cannot lose each other's changes or combine into an invalid state. `fn` gets the latest saved state and makes its change relative to it.
+- A failed write (most likely the 10 MiB `chrome.storage.local` quota) comes back as an error result with an empty path, not a rejected promise, so the popup and the options page show it where they show validation errors. Chrome stores nothing from a failed write.
 - A profile that is active cannot be deleted. The user switches to another profile first.
 - Everything goes through the validator before being saved, whether it comes from the UI or from an import. There is exactly one validator, in `src/model/validate.ts`.
 

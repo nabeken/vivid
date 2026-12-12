@@ -5,7 +5,7 @@
 // reapplies through chrome.storage.onChanged.
 
 import { byId, el } from "../dom.ts";
-import { decodeTarget, describeCondition, encodeTarget, targetName } from "../model/describe.ts";
+import { decodeTarget, describeCondition, describeError, encodeTarget, targetName } from "../model/describe.ts";
 import type { ProxyProfile, State, SwitchProfile } from "../model/types.ts";
 import { compileRules, matchRule } from "../pac/core.gen.mjs";
 import { planForSwitch } from "../pac/generate.ts";
@@ -156,7 +156,7 @@ async function addRule(): Promise<void> {
   }));
   const errors = byId("add-errors");
   if (!result.ok) {
-    errors.replaceChildren(...result.errors.map((e) => el("li", {}, `${/condition\.p$/.test(e.path) ? "Pattern" : e.path}: ${e.message}`)));
+    errors.replaceChildren(...result.errors.map((e) => el("li", {}, describeError(e, /condition\.p$/.test(e.path) ? "Pattern" : e.path))));
     errors.hidden = false;
     return;
   }

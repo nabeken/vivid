@@ -7,7 +7,7 @@
 
 import { byId, el } from "../dom.ts";
 import { exportFileName, exportJson, parseImport } from "../model/backup.ts";
-import { decodeTarget, encodeTarget, targetName, usersOf } from "../model/describe.ts";
+import { decodeTarget, describeError, encodeTarget, targetName, usersOf } from "../model/describe.ts";
 import type { ProxyProfile, Scheme, State, StoredProfile, SwitchProfile } from "../model/types.ts";
 import { LIMITS, type ValidationError } from "../model/validate.ts";
 import { preview } from "../preview.ts";
@@ -116,7 +116,6 @@ const LABELS: Record<string, string> = {
 
 /** "rules[2].condition.p" -> "Rule 3, pattern"; "bypass" -> "Bypass list". */
 function describePath(path: string): string {
-  if (path === "") return "Profile";
   if (path === "bypass") return "Bypass list";
   const words = path.split(".").map((segment) => {
     const m = /^(\w+)(?:\[(\d+)\])?$/.exec(segment);
@@ -207,7 +206,7 @@ async function remove(p: StoredProfile): Promise<void> {
     const messages = result.errors.map((e) => {
       if (e.path === "activeProfileId") return `"${p.name}" is active. Switch to another profile before deleting it.`;
       if (/target|defaultTarget/i.test(e.path)) return `"${p.name}" is used by a switch profile. Change that profile first.`;
-      return `${e.path}: ${e.message}`;
+      return describeError(e);
     });
     showProblems(byId("problems"), [...new Set(messages)]);
   }
@@ -284,7 +283,7 @@ function renderEditor(errors: ValidationError[] = []): void {
     const path = node.dataset.path ?? "";
     node.setAttribute("aria-invalid", String(errors.some((e) => e.path === path || e.path.startsWith(`${path}[`))));
   }
-  showProblems(errorList, errors.map((e) => `${describePath(e.path)}: ${e.message}`));
+  showProblems(errorList, errors.map((e) => describeError(e, describePath(e.path))));
 }
 
 function proxyFields(d: ProxyDraft): HTMLElement[] {
@@ -522,7 +521,7 @@ async function exportSettings(): Promise<void> {
 async function importSettings(file: File): Promise<void> {
   const parsed = parseImport(await file.text());
   if (!parsed.ok) {
-    backupMessage(`Nothing was imported from ${file.name}.`, parsed.errors.map((e) => (e.path === "" ? e.message : `${e.path}: ${e.message}`)));
+    backupMessage(`Nothing was imported from ${file.name}.`, parsed.errors.map((e) => describeError(e)));
     return;
   }
   const next = parsed.value;
@@ -536,7 +535,7 @@ async function importSettings(file: File): Promise<void> {
   }
   const result = await replaceState(next);
   if (!result.ok) {
-    backupMessage("Nothing was imported.", result.errors.map((e) => `${e.path}: ${e.message}`));
+    backupMessage("Nothing was imported.", result.errors.map((e) => describeError(e)));
     return;
   }
   closeEditor();

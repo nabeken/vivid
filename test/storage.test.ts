@@ -10,8 +10,14 @@ import { validateState } from "../src/model/validate.ts";
 import { loadState, replaceState, updateState } from "../src/storage.ts";
 
 // A fake chrome.storage.local whose get and set each wait a few event-loop
-// turns, so that unsynchronized callers would interleave.
+// turns, so that unsynchronized callers would interleave. Like Chrome, set
+// rejects and stores nothing when the result would exceed the quota (counted
+// as every key's length plus the JSON of every value).
 let stored: Record<string, unknown> = {};
+let quota = Infinity;
+let failWith: Error | undefined;
+const usedBytes = (items: Record<string, unknown>) =>
+  Object.entries(items).reduce((n, [k, v]) => n + k.length + JSON.stringify(v).length, 0);
 const turns = async (n: number) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r));
 };
@@ -25,7 +31,10 @@ Object.assign(globalThis, {
         },
         async set(items: Record<string, unknown>) {
           await turns(3);
-          stored = { ...stored, ...structuredClone(items) };
+          if (failWith !== undefined) throw failWith;
+          const next = { ...stored, ...structuredClone(items) };
+          if (usedBytes(next) > quota) throw new Error("QUOTA_BYTES quota exceeded");
+          stored = next;
         },
       },
     },
@@ -42,6 +51,8 @@ const proxy = (id: string): ProxyProfile => ({
 });
 
 beforeEach(() => {
+  quota = Infinity;
+  failWith = undefined;
   stored = { schemaVersion: 1, activeProfileId: "direct", profiles: [proxy("p")] } satisfies State;
 });
 
@@ -78,4 +89,39 @@ test("an import and a save do not interleave", async () => {
   assert.ok(loaded.ok);
   assert.equal(loaded.value.activeProfileId, "q");
   assert.deepEqual(loaded.value.profiles.map((p) => p.id).sort(), ["a", "q"]);
+});
+
+test("a save over the storage quota is reported, and nothing is stored", async () => {
+  const before = structuredClone(stored);
+  quota = usedBytes(stored) + 50;
+  const r = await updateState((s) => ({ ...s, profiles: [...s.profiles, proxy("a")] }));
+  assert.equal(r.ok, false);
+  assert.ok(!r.ok && r.errors.length === 1);
+  assert.ok(!r.ok && r.errors[0]?.path === "");
+  assert.match(!r.ok ? (r.errors[0]?.message ?? "") : "", /^Not saved: the settings would exceed Chrome's storage limit of 10 MiB\./);
+  assert.deepEqual(stored, before);
+
+  // A smaller change still fits.
+  assert.ok((await updateState((s) => ({ ...s, activeProfileId: "p" }))).ok);
+});
+
+test("an import over the storage quota is reported, and nothing is stored", async () => {
+  const before = structuredClone(stored);
+  quota = usedBytes(stored) + 50;
+  const r = await replaceState({ schemaVersion: 1, activeProfileId: "q", profiles: [proxy("q"), proxy("r"), proxy("s")] } satisfies State);
+  assert.ok(!r.ok && /storage limit/.test(r.errors[0]?.message ?? ""));
+  assert.deepEqual(stored, before);
+});
+
+test("other storage failures are reported with Chrome's message", async () => {
+  failWith = new Error("IO error: disk full");
+  const r = await updateState((s) => ({ ...s, activeProfileId: "p" }));
+  assert.deepEqual(r, { ok: false, errors: [{ path: "", message: "Not saved: IO error: disk full" }] });
+});
+
+test("a fresh install that cannot be written is reported too", async () => {
+  stored = {};
+  failWith = new Error("QUOTA_BYTES quota exceeded");
+  const r = await updateState((s) => ({ ...s, activeProfileId: "direct" }));
+  assert.ok(!r.ok && /storage limit/.test(r.errors[0]?.message ?? ""));
 });
