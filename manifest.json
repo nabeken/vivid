@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "vivid",
+  "description": "A minimal proxy switcher.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "150",
+  "permissions": ["proxy", "storage", "activeTab"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_popup": "popup/index.html" },
+  "options_ui": { "page": "options/index.html", "open_in_tab": true }
+}

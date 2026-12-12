@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>vivid</title>
+  <link rel="stylesheet" href="../common.css">
+  <link rel="stylesheet" href="index.css">
+  <script type="module" src="index.js"></script>
+</head>
+<body>
+  <header>
+    <h1>vivid</h1>
+    <span id="active"></span>
+  </header>
+  <ul id="problems" class="problems" hidden></ul>
+  <ul id="profiles" class="profiles"></ul>
+  <section id="tab" hidden>
+    <h2>This tab</h2>
+    <p id="tab-match" class="match"></p>
+    <form id="add-rule" class="add-rule">
+      <input id="add-pattern" aria-label="Host pattern" autocomplete="off" spellcheck="false">
+      <select id="add-target" aria-label="Target"></select>
+      <button type="submit">Add rule</button>
+    </form>
+    <ul id="add-errors" class="problems" hidden></ul>
+  </section>
+  <section id="errors" hidden>
+    <h2>Recent proxy errors <button id="clear-errors" type="button">Clear</button></h2>
+    <ol id="error-list" class="errors"></ol>
+  </section>
+  <footer>
+    <button id="open-options" type="button">Edit profiles…</button>
+  </footer>
+</body>
+</html>

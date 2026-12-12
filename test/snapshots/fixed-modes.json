@@ -1,0 +1,22 @@
+{
+  "direct": {
+    "mode": "direct"
+  },
+  "system": {
+    "mode": "system"
+  },
+  "tailnet": {
+    "mode": "fixed_servers",
+    "rules": {
+      "singleProxy": {
+        "scheme": "socks5",
+        "host": "100.64.0.10",
+        "port": 1080
+      },
+      "bypassList": [
+        "<local>",
+        "*.example.com"
+      ]
+    }
+  }
+}

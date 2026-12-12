@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>vivid options</title>
+  <link rel="stylesheet" href="../common.css">
+  <link rel="stylesheet" href="index.css">
+  <script type="module" src="index.js"></script>
+</head>
+<body>
+  <main>
+    <h1>vivid</h1>
+    <ul id="problems" class="problems" hidden></ul>
+
+    <section>
+      <h2>Proxy profiles</h2>
+      <p id="proxy-empty" class="muted" hidden>No proxy profiles yet.</p>
+      <table id="proxy-list">
+        <thead><tr><th>Name</th><th>Servers</th><th>Bypass</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <button id="add-proxy" type="button">Add proxy profile</button>
+    </section>
+
+    <section>
+      <h2>Switch profiles</h2>
+      <p class="muted">Choose a proxy or a direct connection per site. Rules are checked from the top; the first match wins.</p>
+      <p id="switch-empty" class="muted" hidden>No switch profiles yet.</p>
+      <table id="switch-list">
+        <thead><tr><th>Name</th><th>Rules</th><th>Otherwise</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <button id="add-switch" type="button">Add switch profile</button>
+    </section>
+
+    <section id="editor" hidden></section>
+
+    <section>
+      <h2>Generated settings</h2>
+      <p class="muted">Exactly what vivid hands to Chrome when a profile is active. For switch profiles, and proxy profiles with several servers or fail open, this is the full PAC script.</p>
+      <label class="field inline">Profile <select id="preview-profile"></select></label>
+      <p id="preview-summary" class="summary"></p>
+      <ul id="preview-error" class="problems" hidden></ul>
+      <pre id="preview-output" class="code" tabindex="0"></pre>
+    </section>
+
+    <section>
+      <h2>Backup</h2>
+      <p class="muted">Export saves all profiles to a JSON file. Import replaces all profiles, and the active profile, with the contents of a file. The file is checked like any other change first.</p>
+      <div class="actions">
+        <button id="export" type="button">Export settings</button>
+        <button id="import" type="button">Import settings…</button>
+        <input id="import-file" type="file" accept="application/json,.json" hidden>
+      </div>
+      <ul id="backup-errors" class="problems" hidden></ul>
+      <p id="backup-message" class="muted" role="status"></p>
+    </section>
+  </main>
+</body>
+</html>

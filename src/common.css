@@ -1,0 +1,16 @@
+:root {
+  color-scheme: light dark;
+  --fg: light-dark(#202124, #e8eaed);
+  --bg: light-dark(#ffffff, #202124);
+  --muted: light-dark(#5f6368, #9aa0a6);
+  --border: light-dark(#dadce0, #5f6368);
+  --accent: light-dark(#1a73e8, #8ab4f8);
+  --accent-bg: light-dark(#e8f0fe, #1f3048);
+  --danger: light-dark(#d93025, #f28b82);
+  --danger-bg: light-dark(#fce8e6, #3c1f1e);
+}
+body { margin: 0; font: 13px/1.4 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
+button { font: inherit; cursor: pointer; }
+button:disabled { cursor: default; }
+.problems { list-style: none; margin: 8px 0 0; padding: 6px 8px; border-radius: 6px; color: var(--danger); background: var(--danger-bg); }
+.problems li + li { margin-top: 4px; }
