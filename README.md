@@ -24,4 +24,23 @@ To upgrade Node, change the version in `mise.toml` and run `mise lock`.
 
 ## Releases
 
-Releases are cut by [release-please](https://github.com/googleapis/release-please). PRs are squash-merged with the PR title as the commit title, so write PR titles as [Conventional Commits](https://www.conventionalcommits.org/); the `pr-title` workflow checks this. On each push to `main`, release-please opens or updates a release PR that bumps `version` in `package.json`, `package-lock.json` and `manifest.json` and updates `CHANGELOG.md`. Run [docs/release-qa.md](docs/release-qa.md) against the release PR, then merge it to tag the release and publish the GitHub release.
+Releases are automated with [release-please](https://github.com/googleapis/release-please). You don't bump versions or edit `CHANGELOG.md` by hand.
+
+### PR titles
+
+PRs are squash-merged, and the PR title becomes the commit title. Write the PR title as a [Conventional Commit](https://www.conventionalcommits.org/). The `pr-title` check fails otherwise.
+
+| Title | Effect on the next release |
+|---|---|
+| `feat: add a profile picker` | Minor bump (0.1.0 → 0.2.0) |
+| `fix: keep the PAC script on restart` | Patch bump (0.1.0 → 0.1.1) |
+| `feat!: require Chrome 151` | Breaking. Minor bump while on 0.x, major bump from 1.0.0 |
+| `chore: …`, `ci: …`, `docs: …`, `test: …` | No release |
+
+### Cutting a release
+
+1. When a `feat` or `fix` lands on `main`, release-please opens a release PR, and keeps it up to date as more PRs are merged. It bumps `version` in `package.json`, `package-lock.json` and `manifest.json`, and adds the changes to `CHANGELOG.md`.
+2. Run the manual checks in [docs/release-qa.md](docs/release-qa.md) on the release PR's branch.
+3. Merge the release PR. release-please tags the commit and publishes the GitHub release.
+
+To choose a version yourself, merge a commit with a `Release-As: x.y.z` line at the end of its message.
