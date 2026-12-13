@@ -21,3 +21,7 @@ Generated PAC scripts are pinned in `test/snapshots/`. When a change to them is 
 To upgrade Node, change the version in `mise.toml` and run `mise lock`.
 
 `npm run build` writes the unpacked extension to `dist/`. Load it from `chrome://extensions` with Developer mode on, using "Load unpacked". Chrome 150 or later is required.
+
+## Releases
+
+Releases are cut by [release-please](https://github.com/googleapis/release-please). PRs are squash-merged with the PR title as the commit title, so write PR titles as [Conventional Commits](https://www.conventionalcommits.org/); the `pr-title` workflow checks this. On each push to `main`, release-please opens or updates a release PR that bumps `version` in `package.json`, `package-lock.json` and `manifest.json` and updates `CHANGELOG.md`. Run [docs/release-qa.md](docs/release-qa.md) against the release PR, then merge it to tag the release and publish the GitHub release.
