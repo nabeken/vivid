@@ -30,3 +30,13 @@ jobs:
 
       - run: npm ci
       - run: npm run check
+
+      # The same packaging and check as release.yml, so a broken ZIP shows up
+      # before a release.
+      - name: Package
+        run: node scripts/package.mjs vivid-check.zip
+
+      - name: Check the ZIP holds exactly the files in dist/
+        run: |
+          unzip -q vivid-check.zip -d "$RUNNER_TEMP/unzipped"
+          diff -r dist "$RUNNER_TEMP/unzipped"

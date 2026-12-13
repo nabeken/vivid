@@ -1,3 +1,4 @@
 node_modules/
 dist/
 *.gen.mjs
+/vivid-*.zip
