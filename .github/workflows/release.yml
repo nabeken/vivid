@@ -1,0 +1,135 @@
+name: release
+
+# Builds the extension ZIP for a release tag, attests its build provenance,
+# attaches it to the draft release, and publishes the release. Users verify
+# the ZIP with:
+#
+#   gh attestation verify vivid-X.Y.Z.zip --repo nabeken/vivid \
+#     --signer-workflow nabeken/vivid/.github/workflows/release.yml \
+#     --source-ref refs/tags/vX.Y.Z
+#
+# Releases are immutable once published, so assets must be attached while the
+# release is a draft. release-please creates the release as a draft and pushes
+# the tag first ("draft" and "force-tag-creation" in
+# release-please-config.json). It does this with a GitHub App token, so the
+# tag push triggers this workflow. Draft releases fire no release events.
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions: {}
+
+# Explicit bash runs with -o pipefail, so a failing command before a pipe fails
+# the step.
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  # Builds and attests. It runs npm dependencies, so it cannot write to the
+  # repository.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # a Sigstore signing certificate for the attestation
+      attestations: write # store the attestation
+      artifact-metadata: write # the attestation's storage record
+    outputs:
+      zip: ${{ steps.package.outputs.zip }}
+    steps:
+      # Actions are pinned by commit SHA; the comment names the release.
+      # On a tag push, this checks out the tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Installs Node exactly as pinned in mise.lock (locked mode). The action
+      # verifies the mise binary against mise's signed checksums.
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.12.6
+
+      - run: npm ci
+      - run: npm run check
+
+      - name: Package
+        id: package
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(jq -r .version dist/manifest.json)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG does not match manifest.json version $version"
+            exit 1
+          fi
+          zip="vivid-$version.zip"
+          node scripts/package.mjs "$zip" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
+
+      - name: Check the ZIP holds exactly the files in dist/
+        env:
+          ZIP: ${{ steps.package.outputs.zip }}
+        run: |
+          unzip -q "$ZIP" -d "$RUNNER_TEMP/unzipped"
+          diff -r dist "$RUNNER_TEMP/unzipped"
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ steps.package.outputs.zip }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-zip
+          path: ${{ steps.package.outputs.zip }}
+          if-no-files-found: error
+          retention-days: 7
+
+  # Attaches the attested ZIP to the draft release and publishes it. It runs no
+  # project code.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # attach the ZIP and publish the release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      ZIP: ${{ needs.build.outputs.zip }}
+    steps:
+      # release-please pushes the tag just before it creates the draft, so the
+      # draft can lag behind this workflow by a few seconds.
+      - name: Wait for the draft release
+        run: |
+          for _ in $(seq 30); do
+            if is_draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+              if [ "$is_draft" != true ]; then
+                echo "::error::release $TAG is already published, and published releases are immutable"
+                exit 1
+              fi
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::no release for $TAG after 5 minutes"
+          exit 1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-zip
+
+      # No --clobber: an asset already on the release is never replaced.
+      - name: Attach the ZIP
+        run: gh release upload "$TAG" "$ZIP"
+
+      - name: Publish the release
+        run: gh release edit "$TAG" --draft=false

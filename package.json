@@ -6,6 +6,7 @@
   "scripts": {
     "gen": "node scripts/gen-core.mjs",
     "build": "npm run gen && node build.mjs",
+    "package": "npm run build && node scripts/package.mjs",
     "typecheck": "npm run gen && tsc --noEmit",
     "test": "npm run gen && node --test 'test/**/*.test.ts'",
     "test:update": "UPDATE_SNAPSHOTS=1 npm test",
@@ -15,6 +16,7 @@
     "@types/chrome": "0.3.10",
     "@types/node": "26.6.11",
     "esbuild": "0.28.2",
+    "fflate": "0.8.4",
     "typescript": "7.0.2"
   },
   "allowScripts": {

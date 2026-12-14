@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 10
     steps:
       # A GitHub App token, not GITHUB_TOKEN, so that the release PR and tag
-      # trigger other workflows (check.yml).
+      # trigger other workflows (check.yml, and release.yml on the tag).
       - name: Get GITHUB_TOKEN for release
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app-token

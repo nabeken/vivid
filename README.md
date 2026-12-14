@@ -20,7 +20,7 @@ Generated PAC scripts are pinned in `test/snapshots/`. When a change to them is 
 
 To upgrade Node, change the version in `mise.toml` and run `mise lock`.
 
-`npm run build` writes the unpacked extension to `dist/`. Load it from `chrome://extensions` with Developer mode on, using "Load unpacked". Chrome 150 or later is required.
+`npm run build` writes the unpacked extension to `dist/`. Load it from `chrome://extensions` with Developer mode on, using "Load unpacked". Chrome 150 or later is required. `npm run package` builds and also packs `dist/` into `vivid-X.Y.Z.zip`, the file that releases ship.
 
 ## Releases
 
@@ -41,6 +41,27 @@ PRs are squash-merged, and the PR title becomes the commit title. Write the PR t
 
 1. When a `feat` or `fix` lands on `main`, release-please opens a release PR, and keeps it up to date as more PRs are merged. It bumps `version` in `package.json`, `package-lock.json` and `manifest.json`, and adds the changes to `CHANGELOG.md`.
 2. Run the manual checks in [docs/release-qa.md](docs/release-qa.md) on the release PR's branch.
-3. Merge the release PR. release-please tags the commit and publishes the GitHub release.
+3. Merge the release PR. release-please tags the commit and creates the GitHub release as a draft.
+4. The `release` workflow builds `vivid-X.Y.Z.zip` from the tag, attests its build provenance, attaches it to the draft, and publishes the release. Published releases are immutable, so assets can only be attached while the release is a draft.
 
 To choose a version yourself, merge a commit with a `Release-As: x.y.z` line at the end of its message.
+
+### Verifying a release
+
+Each release has a `vivid-X.Y.Z.zip`, built by [`.github/workflows/release.yml`](.github/workflows/release.yml) from the release tag. To check that a ZIP was built by that workflow from that tag, use the [GitHub CLI](https://cli.github.com/):
+
+```sh
+gh attestation verify vivid-X.Y.Z.zip --repo nabeken/vivid \
+  --signer-workflow nabeken/vivid/.github/workflows/release.yml \
+  --source-ref refs/tags/vX.Y.Z
+```
+
+The ZIP is reproducible, so you can also rebuild it yourself and compare. The build is not minified, and the ZIP's bytes depend only on its files' paths and contents (see [`scripts/package.mjs`](scripts/package.mjs)):
+
+```sh
+git checkout vX.Y.Z
+mise install && npm ci
+npm run package    # writes vivid-X.Y.Z.zip and prints its SHA-256
+```
+
+The SHA-256 should match the release asset's.
